@@ -1,0 +1,7 @@
+report
+logs
+history*
+model*.pth
+__pycache__/
+majiang_cpp_proj/__pycache__/
+majiang_cpp_proj/build/

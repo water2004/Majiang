@@ -1,0 +1,461 @@
+import argparse
+import os
+import random
+import time
+from dataclasses import dataclass
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import torch.nn.functional as F
+from tqdm import tqdm
+
+from mahjong_ai.agent import MahjongAgent
+from mahjong_ai.features import (
+    LOSE_PENALTY,
+    WIN_REWARD,
+    build_action_state,
+    build_action_states,
+    discard_reward,
+    expected_future_values,
+    predict_state_values,
+)
+from mahjong_ai.game import TileWall
+from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.paths import CHECKPOINT_DIR, LOG_DIR, PLOT_DIR, ensure_parent
+from mahjong_ai.replay import PrioritizedReplayBuffer
+from mahjong_ai.rules import index_to_card
+
+
+@dataclass
+class TrainingGameState:
+    players: list[MahjongAgent]
+    wall: TileWall
+    last_decision: list[np.ndarray | None]
+    current_player: int
+    winner: int | None = None
+    done: bool = False
+
+
+@dataclass
+class PendingDecision:
+    game: TrainingGameState
+    player_index: int
+    hand_before: np.ndarray
+    discards_before: np.ndarray
+    action_indices: np.ndarray
+    value_span: tuple[int, int] | None = None
+    chosen_action: int | None = None
+
+
+@dataclass
+class PendingTransition:
+    game: TrainingGameState
+    player_index: int
+    state: np.ndarray
+    reward: float
+    hand_after: np.ndarray
+    next_discards: np.ndarray
+    rest_counts: np.ndarray
+
+
+def make_training_game(model):
+    players = [MahjongAgent() for _ in range(4)]
+    wall = TileWall()
+
+    for player in players:
+        for _ in range(13):
+            player.hand.add_card(wall.draw())
+        player.update_model(model)
+
+    return TrainingGameState(
+        players=players,
+        wall=wall,
+        last_decision=[None] * 4,
+        current_player=random.randrange(4),
+    )
+
+
+def play_training_games(
+    replay_buffer,
+    model,
+    target_net,
+    epsilon,
+    gamma,
+    num_games,
+    inference_batch_size=8192,
+):
+    """Run several self-play games in lockstep and batch neural-network calls."""
+    games = [make_training_game(model) for _ in range(num_games)]
+    finished_games = 0
+
+    while True:
+        active_games = [game for game in games if not game.done]
+        if not active_games:
+            break
+
+        experience_states = []
+        experience_targets = []
+        experience_errors = []
+        decisions = []
+        exploit_state_batches = []
+        cursor = 0
+
+        for game in active_games:
+            card = game.wall.draw()
+            if card is None:
+                game.done = True
+                continue
+
+            player = game.players[game.current_player]
+            if player.draw_tile(card):
+                game.winner = game.current_player
+                game.done = True
+                finished_games += 1
+                _append_terminal_reward(
+                    game.last_decision[game.current_player],
+                    experience_states,
+                    experience_targets,
+                    experience_errors,
+                )
+                continue
+
+            action_indices = player.hand.get_available_indices()
+            if len(action_indices) == 0:
+                game.done = True
+                continue
+
+            decision = PendingDecision(
+                game=game,
+                player_index=game.current_player,
+                hand_before=player.hand.data.copy(),
+                discards_before=game.wall.discarded.data.copy(),
+                action_indices=action_indices,
+            )
+
+            if random.random() < epsilon:
+                decision.chosen_action = int(np.random.choice(action_indices))
+            else:
+                states = build_action_states(
+                    decision.hand_before,
+                    decision.discards_before,
+                    action_indices,
+                )
+                exploit_state_batches.append(states)
+                decision.value_span = (cursor, cursor + len(action_indices))
+                cursor += len(action_indices)
+
+            decisions.append(decision)
+
+        if exploit_state_batches:
+            values = predict_state_values(
+                model,
+                np.vstack(exploit_state_batches),
+                device,
+                batch_size=inference_batch_size,
+            )
+            for decision in decisions:
+                if decision.chosen_action is None:
+                    start, end = decision.value_span
+                    local_values = values[start:end]
+                    decision.chosen_action = int(decision.action_indices[int(np.argmax(local_values))])
+
+        transitions = []
+        for decision in decisions:
+            was_done = decision.game.done
+            transition = _apply_discard_and_claims(
+                decision,
+                experience_states,
+                experience_targets,
+                experience_errors,
+            )
+            if not was_done and decision.game.done and decision.game.winner is not None:
+                finished_games += 1
+            if transition is not None:
+                transitions.append(transition)
+
+        if transitions:
+            future_values = expected_future_values(
+                target_net,
+                [
+                    (transition.hand_after, transition.next_discards, transition.rest_counts)
+                    for transition in transitions
+                ],
+                device,
+                inference_batch_size=inference_batch_size,
+            )
+            for transition, future_value in zip(transitions, future_values):
+                target_value = transition.reward + gamma * float(future_value)
+                experience_states.append(transition.state)
+                experience_targets.append(target_value)
+                experience_errors.append(abs(target_value))
+
+        if experience_states:
+            replay_buffer.add_many(
+                np.stack(experience_states),
+                np.asarray(experience_targets, dtype=np.float32),
+                np.asarray(experience_errors, dtype=np.float32),
+            )
+
+    return finished_games
+
+
+def _append_terminal_reward(last_decision, states, targets, errors):
+    if last_decision is None:
+        return
+    states.append(last_decision)
+    targets.append(WIN_REWARD)
+    errors.append(WIN_REWARD)
+
+
+def _apply_discard_and_claims(decision, states, targets, errors):
+    game = decision.game
+    player = game.players[decision.player_index]
+    action_index = int(decision.chosen_action)
+    action_card = index_to_card(action_index)
+
+    player.discard_index(action_index)
+    hand_after = player.hand.data.copy()
+    next_discards = decision.discards_before.copy()
+    next_discards[action_index] += 1
+
+    state = build_action_state(decision.hand_before, decision.discards_before, action_index)
+    reward = discard_reward(decision.hand_before, action_index, hand_after)
+    game.last_decision[decision.player_index] = state
+
+    for offset in range(1, 4):
+        opponent_index = (decision.player_index + offset) % 4
+        claim = game.players[opponent_index].claim_discard(action_card, game.wall.discarded.data)
+        if claim == "hu":
+            game.winner = opponent_index
+            game.done = True
+            targets.append(reward + LOSE_PENALTY)
+            states.append(state)
+            errors.append(abs(reward + LOSE_PENALTY))
+            _append_terminal_reward(
+                game.last_decision[opponent_index],
+                states,
+                targets,
+                errors,
+            )
+            return None
+
+    game.wall.discarded.add_index(action_index)
+    game.current_player = (decision.player_index + 1) % 4
+    return PendingTransition(
+        game=game,
+        player_index=decision.player_index,
+        state=state,
+        reward=reward,
+        hand_after=hand_after,
+        next_discards=next_discards,
+        rest_counts=game.wall.rest.data.copy(),
+    )
+
+
+def load_compatible_state(model, path):
+    if not path or not os.path.exists(path):
+        return False
+    state_dict = torch.load(path, map_location=device, weights_only=True)
+    try:
+        model.load_state_dict(state_dict)
+        return True
+    except RuntimeError as exc:
+        print(f"Skip incompatible checkpoint {path}: {exc}")
+        return False
+
+
+def build_arg_parser():
+    parser = argparse.ArgumentParser(description="Self-play DQN training for Mahjong discard model.")
+    parser.add_argument("--epochs", type=int, default=2000)
+    parser.add_argument("--games-per-epoch", type=int, default=32)
+    parser.add_argument("--parallel-games", type=int, default=16)
+    parser.add_argument("--inference-batch-size", type=int, default=8192)
+    parser.add_argument("--batch-size", type=int, default=512)
+    parser.add_argument("--train-steps", type=int, default=4)
+    parser.add_argument("--capacity", type=int, default=100000)
+    parser.add_argument("--min-replay", type=int, default=2048)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--gamma", type=float, default=0.95)
+    parser.add_argument("--tau", type=float, default=0.02)
+    parser.add_argument("--epsilon-start", type=float, default=0.35)
+    parser.add_argument("--epsilon-end", type=float, default=0.03)
+    parser.add_argument("--epsilon-decay", type=float, default=600)
+    parser.add_argument("--base-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model.pth"))
+    parser.add_argument("--output-checkpoint", type=str, default=str(CHECKPOINT_DIR / "self_play_model.pth"))
+    parser.add_argument("--plot-path", type=str, default=str(PLOT_DIR / "self_play_progress.png"))
+    parser.add_argument("--history-path", type=str, default=str(LOG_DIR / "self_play_history.npy"))
+    parser.add_argument("--plot-every", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=2026)
+    return parser
+
+
+def main(argv=None):
+    args = build_arg_parser().parse_args(argv)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.backends.cudnn.benchmark = True
+
+    model = DiscardValueNetwork().to(device)
+    target_net = DiscardValueNetwork().to(device)
+    if load_compatible_state(model, args.base_checkpoint):
+        print(f"Loaded base checkpoint: {args.base_checkpoint}")
+    target_net.load_state_dict(model.state_dict())
+    target_net.eval()
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=max(1, args.epochs),
+        eta_min=args.lr * 0.05,
+    )
+    replay_buffer = PrioritizedReplayBuffer(capacity=args.capacity, device=device)
+    output_checkpoint = ensure_parent(args.output_checkpoint)
+    plot_path = ensure_parent(args.plot_path)
+    history_path = ensure_parent(args.history_path)
+
+    loss_history = []
+    finished_rate_history = []
+    games_per_second_history = []
+    best_loss = float("inf")
+    progress = tqdm(range(args.epochs))
+
+    for epoch in progress:
+        epoch_started = time.perf_counter()
+        epsilon = args.epsilon_end + (args.epsilon_start - args.epsilon_end) * np.exp(
+            -epoch / args.epsilon_decay
+        )
+        finished_games = 0
+
+        model.eval()
+        games_left = args.games_per_epoch
+        while games_left > 0:
+            batch_games = min(max(1, args.parallel_games), games_left)
+            finished_games += play_training_games(
+                replay_buffer,
+                model,
+                target_net,
+                epsilon,
+                args.gamma,
+                batch_games,
+                inference_batch_size=args.inference_batch_size,
+            )
+            games_left -= batch_games
+
+        epoch_losses = []
+        if len(replay_buffer) >= max(args.batch_size, args.min_replay):
+            model.train()
+            for _ in range(args.train_steps):
+                (input_vec, targets), indices, weights = replay_buffer.sample(args.batch_size)
+                current_q = model(input_vec).squeeze(-1)
+                losses = F.smooth_l1_loss(current_q, targets, reduction="none")
+                loss = (losses * weights).mean()
+
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
+
+                with torch.no_grad():
+                    replay_buffer.update_priorities(indices, current_q - targets)
+                epoch_losses.append(float(loss.item()))
+
+            with torch.no_grad():
+                for target_param, model_param in zip(target_net.parameters(), model.parameters()):
+                    target_param.data.mul_(1.0 - args.tau).add_(model_param.data, alpha=args.tau)
+
+        avg_loss = float(np.mean(epoch_losses)) if epoch_losses else float("nan")
+        scheduler.step()
+
+        elapsed = max(time.perf_counter() - epoch_started, 1e-6)
+        games_per_second = args.games_per_epoch / elapsed
+        finished_rate = (finished_games / args.games_per_epoch) * 100.0
+        draw_rate = 100.0 - finished_rate
+        loss_history.append(avg_loss)
+        finished_rate_history.append(finished_rate)
+        games_per_second_history.append(games_per_second)
+
+        if epoch_losses and avg_loss < best_loss:
+            best_loss = avg_loss
+            torch.save(model.state_dict(), output_checkpoint)
+
+        if (epoch + 1) % args.plot_every == 0 or epoch == 0:
+            _save_training_outputs(
+                loss_history,
+                finished_rate_history,
+                games_per_second_history,
+                plot_path,
+                history_path,
+            )
+
+        loss_text = "warmup" if np.isnan(avg_loss) else f"{avg_loss:.4f}"
+        progress.set_description(
+            f"finish: {finished_rate:.1f}%, draw: {draw_rate:.1f}%, "
+            f"loss: {loss_text}, eps: {epsilon:.3f}, buf: {len(replay_buffer)}, "
+            f"{games_per_second:.2f} games/s"
+        )
+
+    torch.save(model.state_dict(), output_checkpoint)
+    _save_training_outputs(
+        loss_history,
+        finished_rate_history,
+        games_per_second_history,
+        plot_path,
+        history_path,
+    )
+    print(f"Saved checkpoint: {output_checkpoint}")
+
+
+def _save_training_outputs(
+    loss_history,
+    finished_rate_history,
+    games_per_second_history,
+    plot_path,
+    history_path,
+):
+    plt.figure(figsize=(15, 5))
+
+    plt.subplot(1, 3, 1)
+    plt.plot(loss_history, color="tab:blue", label="Loss")
+    plt.title("Self-Play Loss")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+
+    plt.subplot(1, 3, 2)
+    plt.plot(finished_rate_history, color="tab:red", label="Finished Games")
+    plt.title("Finished Game Rate")
+    plt.xlabel("Epoch")
+    plt.ylabel("Rate (%)")
+    plt.ylim(0, 100)
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+
+    plt.subplot(1, 3, 3)
+    plt.plot(games_per_second_history, color="tab:green", label="Throughput")
+    plt.title("Simulation Throughput")
+    plt.xlabel("Epoch")
+    plt.ylabel("Games/s")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.savefig(plot_path)
+    plt.close()
+
+    np.save(
+        history_path,
+        {
+            "epoch": list(range(len(loss_history))),
+            "loss": loss_history,
+            "finished_rate": finished_rate_history,
+            "games_per_second": games_per_second_history,
+        },
+    )
+
+
+if __name__ == "__main__":
+    main()

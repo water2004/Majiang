@@ -1,0 +1,111 @@
+# Mahjong AI
+
+一个用于训练麻将弃牌价值模型的简化 AI 项目。代码现在按包结构组织，核心逻辑都在 `mahjong_ai/` 下，旧的根目录散装训练脚本已经移除。
+
+## 项目结构
+
+```text
+mahjong_ai/
+  agent.py                 # AI 玩家策略封装
+  features.py              # 69 维状态、奖励、未来价值估计
+  game.py                  # 牌计数器和牌墙
+  model.py                 # DiscardValueNetwork 模型
+  replay.py                # 优先经验回放
+  rules.py                 # Rust 规则扩展的统一 Python 接口
+  _rules.pyd               # PyO3 abi3 规则热路径扩展
+  training/
+    supervised.py          # 监督 warm-start 训练入口
+    self_play.py           # 自博弈强化训练入口
+  evaluation.py            # 模型对战评估入口
+  monitor.py               # 训练历史监控入口
+  gui.py                   # 可选 GUI 查看器
+  assets/display.ui        # GUI UI 文件
+
+rust_extension/
+  Cargo.toml               # Rust/PyO3 规则扩展配置
+  pyproject.toml           # maturin 构建配置
+  src/lib.rs               # 规则热路径实现
+
+artifacts/                 # 训练输出、权重、日志，默认不进 git
+tests/                     # 基础规则和训练入口测试
+```
+
+## 环境
+
+当前项目使用本地虚拟环境：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+规则热路径由 Rust/PyO3 扩展提供，使用 `maturin` 构建为 abi3 wheel。这样在同一 Windows 架构上切换 CPython 3.11/3.12/3.13 时通常不需要重编规则扩展：
+
+```powershell
+maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-install
+```
+
+构建产物会输出到 `mahjong_ai/_rules.pyd`；wheel 标签为 `cp38-abi3-win_amd64`。
+
+## 使用
+
+先训练监督基座模型：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.training.supervised
+```
+
+再跑自博弈训练：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.training.self_play
+```
+
+自博弈默认会用 `--parallel-games 16` 做多局 lockstep 模拟，把多局候选弃牌和未来价值估计合并成批量 GPU 推理；规则热路径由 Rust 扩展处理。显存较小时可以调小批量：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.training.self_play --parallel-games 8 --inference-batch-size 4096
+```
+
+训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
+
+评估候选模型：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.evaluation --candidate artifacts\checkpoints\self_play_model.pth --baseline artifacts\checkpoints\base_model.pth --games 1000
+```
+
+查看训练历史：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.monitor
+```
+
+GUI 是可选功能，需要额外安装 `PySide6`：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install ".[gui]"
+```
+
+然后运行 GUI：
+
+```powershell
+.\.venv\Scripts\python.exe -m mahjong_ai.gui
+```
+
+## 输出约定
+
+所有训练产物默认写入 `artifacts/`：
+
+- `artifacts/checkpoints/`：模型权重
+- `artifacts/logs/`：训练历史
+- `artifacts/plots/`：训练曲线图
+
+`artifacts/` 默认被 `.gitignore` 忽略。旧权重已经放到 `artifacts/checkpoints/legacy_best_base_model.pth`，它可能和当前新模型架构不兼容，只作为历史备份保留。
+
+## 验证
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe -m compileall mahjong_ai tests
+cargo check --manifest-path rust_extension\Cargo.toml
+```

@@ -1,0 +1,17 @@
+[package]
+name = "mahjong-ai-rules"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+
+[lib]
+name = "_rules"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28.3", features = ["extension-module", "abi3-py38"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true

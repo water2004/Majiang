@@ -2,6 +2,7 @@ param(
     [int] $Epochs = 1,
     [int] $GamesPerEpoch = 4,
     [int] $ParallelGames = 4,
+    [double] $ReadyStartRate = 0.35,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]] $ExtraArgs = @()
 )
@@ -13,6 +14,7 @@ Invoke-ProjectPython `
     --epochs $Epochs `
     --games-per-epoch $GamesPerEpoch `
     --parallel-games $ParallelGames `
+    --ready-start-rate $ReadyStartRate `
     --batch-size 16 `
     --min-replay 16 `
     --train-steps 1 `

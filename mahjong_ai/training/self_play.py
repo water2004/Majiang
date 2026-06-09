@@ -24,7 +24,7 @@ from mahjong_ai.game import TileWall
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, LOG_DIR, PLOT_DIR, ensure_parent
 from mahjong_ai.replay import PrioritizedReplayBuffer
-from mahjong_ai.rules import index_to_card
+from mahjong_ai.rules import count_waiting_tiles, index_to_card, winning_draw_indices
 
 
 @dataclass
@@ -59,14 +59,32 @@ class PendingTransition:
     rest_counts: np.ndarray
 
 
-def make_training_game(model):
+SEQUENCE_STARTS = tuple(range(0, 7)) + tuple(range(9, 16)) + tuple(range(18, 25))
+
+
+def make_training_game(model, ready_start_rate=0.0):
     players = [MahjongAgent() for _ in range(4)]
     wall = TileWall()
+    ready_player = random.randrange(4) if random.random() < ready_start_rate else None
 
-    for player in players:
+    for player_index, player in enumerate(players):
+        if player_index == ready_player:
+            continue
         for _ in range(13):
             player.hand.add_card(wall.draw())
         player.update_model(model)
+
+    if ready_player is not None:
+        ready_hand = _sample_ready_hand(wall.rest.data)
+        if ready_hand is None:
+            for _ in range(13):
+                players[ready_player].hand.add_card(wall.draw())
+        else:
+            players[ready_player].hand.data = ready_hand
+            for tile_index, count in enumerate(ready_hand):
+                for _ in range(int(count)):
+                    wall.rest.remove_index(tile_index)
+        players[ready_player].update_model(model)
 
     return TrainingGameState(
         players=players,
@@ -84,9 +102,10 @@ def play_training_games(
     gamma,
     num_games,
     inference_batch_size=8192,
+    ready_start_rate=0.0,
 ):
     """Run several self-play games in lockstep and batch neural-network calls."""
-    games = [make_training_game(model) for _ in range(num_games)]
+    games = [make_training_game(model, ready_start_rate=ready_start_rate) for _ in range(num_games)]
     finished_games = 0
 
     while True:
@@ -200,6 +219,52 @@ def play_training_games(
     return finished_games
 
 
+def _sample_ready_hand(available_counts, max_attempts=200):
+    """Sample a 13-tile hand with at least one live winning draw."""
+    available = np.asarray(available_counts, dtype=np.int32)
+    for _ in range(max_attempts):
+        complete_hand = _sample_standard_win(available)
+        if complete_hand is None:
+            continue
+
+        removable_indices = np.flatnonzero(complete_hand > 0)
+        np.random.shuffle(removable_indices)
+        for tile_index in removable_indices:
+            hand = complete_hand.copy()
+            hand[tile_index] -= 1
+            rest_after_hand = available - hand
+            if np.any(rest_after_hand < 0):
+                continue
+            if count_waiting_tiles(hand) > 0 and winning_draw_indices(hand, rest_after_hand):
+                return hand.astype(np.int32)
+    return None
+
+
+def _sample_standard_win(available_counts):
+    counts = np.zeros(34, dtype=np.int32)
+    available = np.asarray(available_counts, dtype=np.int32)
+
+    pair_index = random.randrange(34)
+    if available[pair_index] < 2:
+        return None
+    counts[pair_index] += 2
+
+    for _ in range(4):
+        if random.random() < 0.35:
+            tile_index = random.randrange(34)
+            add_indices = (tile_index, tile_index, tile_index)
+        else:
+            start = random.choice(SEQUENCE_STARTS)
+            add_indices = (start, start + 1, start + 2)
+
+        for tile_index in add_indices:
+            counts[tile_index] += 1
+            if counts[tile_index] > available[tile_index]:
+                return None
+
+    return counts if int(counts.sum()) == 14 else None
+
+
 def _append_terminal_reward(last_decision, states, targets, errors):
     if last_decision is None:
         return
@@ -271,6 +336,7 @@ def build_arg_parser():
     parser.add_argument("--games-per-epoch", type=int, default=32)
     parser.add_argument("--parallel-games", type=int, default=16)
     parser.add_argument("--inference-batch-size", type=int, default=8192)
+    parser.add_argument("--ready-start-rate", type=float, default=0.35)
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--train-steps", type=int, default=4)
     parser.add_argument("--capacity", type=int, default=100000)
@@ -341,6 +407,7 @@ def main(argv=None):
                 args.gamma,
                 batch_games,
                 inference_batch_size=args.inference_batch_size,
+                ready_start_rate=args.ready_start_rate,
             )
             games_left -= batch_games
 

@@ -24,7 +24,7 @@ from mahjong_ai.rules import (
     is_near_win,
     winning_draw_indices,
 )
-from mahjong_ai.training.self_play import play_training_games
+from mahjong_ai.training.self_play import _sample_ready_hand, play_training_games
 from tests import reference_rules
 
 
@@ -154,6 +154,30 @@ class RulesAndCoreTest(unittest.TestCase):
 
         self.assertGreater(len(replay), 0)
         self.assertGreaterEqual(finished_games, 0)
+
+    def test_ready_start_curriculum_generates_terminal_games(self):
+        rest = np.full(34, 4, dtype=np.int32)
+        ready_hand = _sample_ready_hand(rest)
+        self.assertIsNotNone(ready_hand)
+        self.assertGreater(count_waiting_tiles(ready_hand), 0)
+        self.assertTrue(winning_draw_indices(ready_hand, rest - ready_hand))
+
+        model = DiscardValueNetwork().to(device)
+        target = DiscardValueNetwork().to(device)
+        target.load_state_dict(model.state_dict())
+        replay = PrioritizedReplayBuffer(capacity=4096, device=device)
+        finished_games = play_training_games(
+            replay,
+            model,
+            target,
+            epsilon=1.0,
+            gamma=0.95,
+            num_games=32,
+            inference_batch_size=2048,
+            ready_start_rate=1.0,
+        )
+
+        self.assertGreater(finished_games, 0)
 
     def test_monitor_reads_new_and_legacy_history_keys(self):
         with TemporaryDirectory() as temp_dir:

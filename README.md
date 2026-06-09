@@ -93,6 +93,12 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 .\.venv\Scripts\python.exe -m mahjong_ai.training.self_play --parallel-games 8 --inference-batch-size 4096
 ```
 
+默认自博弈还会用 `--ready-start-rate 0.35` 做少量听牌开局 curriculum。纯随机完整局在当前简化规则下胡牌极稀疏，`finished_rate` 很容易长期为 0；这个 curriculum 能让训练早期稳定看到终局奖励。想观察纯随机完整局时可以显式关闭：
+
+```powershell
+.\train_self_play.ps1 -ReadyStartRate 0
+```
+
 训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
 
 评估候选模型：

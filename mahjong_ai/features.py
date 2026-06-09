@@ -4,7 +4,8 @@ import torch
 from mahjong_ai.rules import (
     card_to_index,
     check_win,
-    discard_reward as rules_discard_reward,
+    discard_reward_for_action as rules_discard_reward_for_action,
+    discard_rewards_for_actions as rules_discard_rewards_for_actions,
     winning_draw_indices,
 )
 
@@ -43,9 +44,18 @@ def available_action_indices(hand_counts):
     return np.flatnonzero(np.asarray(hand_counts) > 0).astype(np.int64)
 
 
-def discard_reward(hand_before, action, hand_after):
-    """Potential-based shaping for one discard computed in Rust."""
-    return float(rules_discard_reward(to_int_counts(hand_before), to_int_counts(hand_after)))
+def discard_rewards_for_actions(hand_befores, actions):
+    """Batch potential-based discard rewards computed in Rust."""
+    hands = np.asarray(hand_befores, dtype=np.int32).reshape(-1, 34)
+    action_indices = np.asarray(actions, dtype=np.int64)
+    if len(hands) != len(action_indices):
+        raise ValueError("hand row count must match action count")
+    if len(hands) == 0:
+        return np.empty(0, dtype=np.float32)
+    return np.asarray(
+        rules_discard_rewards_for_actions(hands.reshape(-1), action_indices),
+        dtype=np.float32,
+    )
 
 
 @torch.no_grad()
@@ -77,9 +87,9 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
     """
     future_values = np.zeros(len(transitions), dtype=np.float32)
     total_tiles = np.zeros(len(transitions), dtype=np.float32)
-    state_batches = []
     spans = []
     cursor = 0
+    pending_state_specs = []
 
     for transition_index, (hand_after_discard, discard_counts, rest_counts) in enumerate(transitions):
         rest = np.asarray(rest_counts, dtype=np.float32)
@@ -106,15 +116,20 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
             if len(actions) == 0:
                 continue
 
-            states = build_action_states(next_hand, discards, actions)
-            state_batches.append(states)
+            pending_state_specs.append((next_hand, discards, actions))
             spans.append((transition_index, cursor, cursor + len(actions), weight))
             cursor += len(actions)
 
-    if state_batches:
+    if pending_state_specs:
+        batched_states = np.empty((cursor, 69), dtype=np.float32)
+        for (_, start, end, _), (next_hand, discards, actions) in zip(spans, pending_state_specs):
+            batched_states[start:end, 0] = actions.astype(np.float32, copy=False)
+            batched_states[start:end, 1:35] = next_hand
+            batched_states[start:end, 35:69] = discards
+
         values = predict_state_values(
             model,
-            np.vstack(state_batches),
+            batched_states,
             device,
             batch_size=inference_batch_size,
         )

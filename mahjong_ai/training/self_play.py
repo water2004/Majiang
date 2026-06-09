@@ -16,7 +16,7 @@ from mahjong_ai.features import (
     WIN_REWARD,
     build_action_state,
     build_action_states,
-    discard_reward,
+    discard_rewards_for_actions,
     expected_future_values,
     predict_state_values,
 )
@@ -50,13 +50,14 @@ class PendingDecision:
 
 @dataclass
 class PendingTransition:
-    game: TrainingGameState
-    player_index: int
     state: np.ndarray
-    reward: float
+    hand_before: np.ndarray
+    action_index: int
     hand_after: np.ndarray
     next_discards: np.ndarray
     rest_counts: np.ndarray
+    terminal_loss: bool = False
+    winner_last_decision: np.ndarray | None = None
 
 
 SEQUENCE_STARTS = tuple(range(0, 7)) + tuple(range(9, 16)) + tuple(range(18, 25))
@@ -182,29 +183,45 @@ def play_training_games(
         transitions = []
         for decision in decisions:
             was_done = decision.game.done
-            transition = _apply_discard_and_claims(
-                decision,
-                experience_states,
-                experience_targets,
-                experience_errors,
-            )
+            transition = _apply_discard_and_claims(decision)
             if not was_done and decision.game.done and decision.game.winner is not None:
                 finished_games += 1
             if transition is not None:
                 transitions.append(transition)
 
         if transitions:
+            rewards = discard_rewards_for_actions(
+                [transition.hand_before for transition in transitions],
+                [transition.action_index for transition in transitions],
+            )
+
+            non_terminal_transitions = [
+                transition for transition in transitions if not transition.terminal_loss
+            ]
             future_values = expected_future_values(
                 target_net,
                 [
                     (transition.hand_after, transition.next_discards, transition.rest_counts)
-                    for transition in transitions
+                    for transition in non_terminal_transitions
                 ],
                 device,
                 inference_batch_size=inference_batch_size,
             )
-            for transition, future_value in zip(transitions, future_values):
-                target_value = transition.reward + gamma * float(future_value)
+            future_by_transition = dict(zip(map(id, non_terminal_transitions), future_values))
+
+            for transition, reward in zip(transitions, rewards):
+                if transition.terminal_loss:
+                    target_value = float(reward) + LOSE_PENALTY
+                    if transition.winner_last_decision is not None:
+                        _append_terminal_reward(
+                            transition.winner_last_decision,
+                            experience_states,
+                            experience_targets,
+                            experience_errors,
+                        )
+                else:
+                    target_value = float(reward) + gamma * float(future_by_transition[id(transition)])
+
                 experience_states.append(transition.state)
                 experience_targets.append(target_value)
                 experience_errors.append(abs(target_value))
@@ -273,7 +290,7 @@ def _append_terminal_reward(last_decision, states, targets, errors):
     errors.append(WIN_REWARD)
 
 
-def _apply_discard_and_claims(decision, states, targets, errors):
+def _apply_discard_and_claims(decision):
     game = decision.game
     player = game.players[decision.player_index]
     action_index = int(decision.chosen_action)
@@ -285,7 +302,6 @@ def _apply_discard_and_claims(decision, states, targets, errors):
     next_discards[action_index] += 1
 
     state = build_action_state(decision.hand_before, decision.discards_before, action_index)
-    reward = discard_reward(decision.hand_before, action_index, hand_after)
     game.last_decision[decision.player_index] = state
 
     for offset in range(1, 4):
@@ -294,24 +310,23 @@ def _apply_discard_and_claims(decision, states, targets, errors):
         if claim == "hu":
             game.winner = opponent_index
             game.done = True
-            targets.append(reward + LOSE_PENALTY)
-            states.append(state)
-            errors.append(abs(reward + LOSE_PENALTY))
-            _append_terminal_reward(
-                game.last_decision[opponent_index],
-                states,
-                targets,
-                errors,
+            return PendingTransition(
+                state=state,
+                hand_before=decision.hand_before,
+                action_index=action_index,
+                hand_after=hand_after,
+                next_discards=next_discards,
+                rest_counts=game.wall.rest.data.copy(),
+                terminal_loss=True,
+                winner_last_decision=game.last_decision[opponent_index],
             )
-            return None
 
     game.wall.discarded.add_index(action_index)
     game.current_player = (decision.player_index + 1) % 4
     return PendingTransition(
-        game=game,
-        player_index=decision.player_index,
         state=state,
-        reward=reward,
+        hand_before=decision.hand_before,
+        action_index=action_index,
         hand_after=hand_after,
         next_discards=next_discards,
         rest_counts=game.wall.rest.data.copy(),

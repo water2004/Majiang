@@ -8,6 +8,8 @@ use pyo3::types::PyAny;
 
 const ORPHAN_INDICES: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
 const SUIT_POWERS: [u32; 9] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625];
+const MAX_EVAL_CACHE_ENTRIES: usize = 200_000;
+const MAX_SCORE_CACHE_ENTRIES: usize = 100_000;
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct BlockState {
@@ -39,6 +41,7 @@ struct SplitMix64 {
 
 thread_local! {
     static SHAPE_CACHE: RefCell<ShapeCache> = RefCell::new(ShapeCache::new());
+    static EVAL_CACHE: RefCell<EvalCache> = RefCell::new(EvalCache::new());
 }
 
 fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
@@ -54,10 +57,28 @@ fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
     Ok(counts)
 }
 
+fn read_flat_count_rows(values: &Bound<'_, PyAny>) -> PyResult<Vec<[i32; 34]>> {
+    let flat: Vec<i32> = values.extract()?;
+    if flat.len() % 34 != 0 {
+        return Err(PyValueError::new_err(
+            "flat tile count array length must be a multiple of 34",
+        ));
+    }
+
+    flat.chunks_exact(34)
+        .map(|row| {
+            let mut counts = [0_i32; 34];
+            counts.copy_from_slice(row);
+            Ok(counts)
+        })
+        .collect()
+}
+
 struct EvalCache {
     win_cache: HashMap<[i32; 34], bool>,
     wait_cache: HashMap<[i32; 34], i32>,
     shanten_cache: HashMap<[i32; 34], i32>,
+    score_cache: HashMap<[i32; 34], f64>,
 }
 
 struct ShapeCache {
@@ -72,6 +93,26 @@ impl EvalCache {
             win_cache: HashMap::with_capacity(4096),
             wait_cache: HashMap::with_capacity(1024),
             shanten_cache: HashMap::with_capacity(4096),
+            score_cache: HashMap::with_capacity(4096),
+        }
+    }
+
+    fn trim_for_reuse(&mut self) {
+        if self.win_cache.len() > MAX_EVAL_CACHE_ENTRIES {
+            self.win_cache.clear();
+            self.win_cache.shrink_to(4096);
+        }
+        if self.wait_cache.len() > MAX_EVAL_CACHE_ENTRIES {
+            self.wait_cache.clear();
+            self.wait_cache.shrink_to(1024);
+        }
+        if self.shanten_cache.len() > MAX_EVAL_CACHE_ENTRIES {
+            self.shanten_cache.clear();
+            self.shanten_cache.shrink_to(4096);
+        }
+        if self.score_cache.len() > MAX_SCORE_CACHE_ENTRIES {
+            self.score_cache.clear();
+            self.score_cache.shrink_to(4096);
         }
     }
 }
@@ -522,26 +563,37 @@ fn thirteen_orphans_shanten(tiles: &[i32; 34]) -> i32 {
 
 #[pyfunction]
 fn check_win(tiles: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let mut cache = EvalCache::new();
-    Ok(cache.is_winning_hand(read_counts(tiles)?))
+    let tile_counts = read_counts(tiles)?;
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        Ok(cache.is_winning_hand(tile_counts))
+    })
 }
 
 #[pyfunction]
 fn count_waiting_tiles(hand: &Bound<'_, PyAny>) -> PyResult<i32> {
-    let mut cache = EvalCache::new();
-    Ok(cache.count_waiting_tiles(read_counts(hand)?))
+    let hand_counts = read_counts(hand)?;
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        Ok(cache.count_waiting_tiles(hand_counts))
+    })
 }
 
 #[pyfunction]
 fn winning_draw_indices(hand: &Bound<'_, PyAny>, rest: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     let hand_counts = read_counts(hand)?;
     let rest_counts = read_counts(rest)?;
-    let mut cache = EvalCache::new();
-    Ok(winning_draw_indices_impl(
-        &mut cache,
-        hand_counts,
-        &rest_counts,
-    ))
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        Ok(winning_draw_indices_impl(
+            &mut cache,
+            hand_counts,
+            &rest_counts,
+        ))
+    })
 }
 
 fn winning_draw_indices_impl(
@@ -654,38 +706,14 @@ fn potential_score(potential: (i32, i32, i32)) -> f64 {
 }
 
 fn score_hand_potential(cache: &mut EvalCache, hand_counts: [i32; 34]) -> f64 {
-    let rest = default_rest_after_hand(&hand_counts);
-    potential_score(hand_potential_impl(cache, hand_counts, &rest))
-}
-
-fn post_discard_scores(
-    cache: &mut EvalCache,
-    mut hand_counts: [i32; 34],
-    chosen_after: &[i32; 34],
-) -> (f64, Option<f64>) {
-    let mut best_score = f64::NEG_INFINITY;
-    let mut chosen_score = None;
-
-    for discard_index in 0..34 {
-        if hand_counts[discard_index] == 0 {
-            continue;
-        }
-
-        hand_counts[discard_index] -= 1;
-        let score = score_hand_potential(cache, hand_counts);
-        if chosen_score.is_none() && &hand_counts == chosen_after {
-            chosen_score = Some(score);
-        }
-        hand_counts[discard_index] += 1;
-        best_score = best_score.max(score);
+    if let Some(&score) = cache.score_cache.get(&hand_counts) {
+        return score;
     }
 
-    let best_score = if best_score.is_finite() {
-        best_score
-    } else {
-        score_hand_potential(cache, hand_counts)
-    };
-    (best_score, chosen_score)
+    let rest = default_rest_after_hand(&hand_counts);
+    let score = potential_score(hand_potential_impl(cache, hand_counts, &rest));
+    cache.score_cache.insert(hand_counts, score);
+    score
 }
 
 #[pyfunction]
@@ -698,23 +726,78 @@ fn hand_potential(
         Some(values) => read_counts(values)?,
         None => default_rest_after_hand(&hand_counts),
     };
-    let mut cache = EvalCache::new();
-
-    Ok(hand_potential_impl(&mut cache, hand_counts, &rest_counts))
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        Ok(hand_potential_impl(&mut cache, hand_counts, &rest_counts))
+    })
 }
 
 #[pyfunction]
-fn discard_reward(hand_before: &Bound<'_, PyAny>, hand_after: &Bound<'_, PyAny>) -> PyResult<f64> {
-    let before = read_counts(hand_before)?;
-    let after = read_counts(hand_after)?;
-    let mut cache = EvalCache::new();
-    Ok(discard_reward_impl(&mut cache, before, after))
+fn discard_reward_for_action(hand_before: &Bound<'_, PyAny>, action_index: usize) -> PyResult<f64> {
+    let hand_counts = read_counts(hand_before)?;
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
+    })
 }
 
-fn discard_reward_impl(cache: &mut EvalCache, before: [i32; 34], after: [i32; 34]) -> f64 {
-    let (before_score, chosen_score) = post_discard_scores(cache, before, &after);
-    let after_score = chosen_score.unwrap_or_else(|| score_hand_potential(cache, after));
-    (after_score - before_score - 0.01).clamp(-8.0, 8.0)
+#[pyfunction]
+fn discard_rewards_for_actions(
+    flat_hand_befores: &Bound<'_, PyAny>,
+    action_indices: &Bound<'_, PyAny>,
+) -> PyResult<Vec<f64>> {
+    let hands = read_flat_count_rows(flat_hand_befores)?;
+    let actions: Vec<usize> = action_indices.extract()?;
+    if hands.len() != actions.len() {
+        return Err(PyValueError::new_err(
+            "hand row count must match action count",
+        ));
+    }
+
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        hands
+            .into_iter()
+            .zip(actions)
+            .map(|(hand_counts, action_index)| {
+                discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
+            })
+            .collect()
+    })
+}
+
+fn discard_reward_for_action_impl(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+    action_index: usize,
+) -> PyResult<f64> {
+    if action_index >= 34 || hand_counts[action_index] <= 0 {
+        return Err(PyValueError::new_err(
+            "action index is not available in hand",
+        ));
+    }
+
+    let mut best_score = f64::NEG_INFINITY;
+    let mut chosen_score = f64::NEG_INFINITY;
+
+    for discard_index in 0..34 {
+        if hand_counts[discard_index] == 0 {
+            continue;
+        }
+
+        hand_counts[discard_index] -= 1;
+        let score = score_hand_potential(cache, hand_counts);
+        hand_counts[discard_index] += 1;
+        best_score = best_score.max(score);
+        if discard_index == action_index {
+            chosen_score = score;
+        }
+    }
+
+    Ok((chosen_score - best_score - 0.01).clamp(-8.0, 8.0))
 }
 
 #[pyfunction]
@@ -851,7 +934,8 @@ fn _rules(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(count_waiting_tiles, module)?)?;
     module.add_function(wrap_pyfunction!(winning_draw_indices, module)?)?;
     module.add_function(wrap_pyfunction!(hand_potential, module)?)?;
-    module.add_function(wrap_pyfunction!(discard_reward, module)?)?;
+    module.add_function(wrap_pyfunction!(discard_reward_for_action, module)?)?;
+    module.add_function(wrap_pyfunction!(discard_rewards_for_actions, module)?)?;
     module.add_function(wrap_pyfunction!(discard_reward_candidates, module)?)?;
     module.add_function(wrap_pyfunction!(generate_supervised_dataset, module)?)?;
     module.add_function(wrap_pyfunction!(index_to_card, module)?)?;

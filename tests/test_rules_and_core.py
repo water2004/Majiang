@@ -8,7 +8,6 @@ import torch
 from mahjong_ai.agent import MahjongAgent
 from mahjong_ai.features import (
     build_action_state,
-    discard_reward,
     expected_future_value_slow,
     expected_future_values,
 )
@@ -19,7 +18,8 @@ from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.rules import (
     check_win,
     count_waiting_tiles,
-    discard_reward as rules_discard_reward,
+    discard_reward_for_action,
+    discard_rewards_for_actions,
     discard_reward_candidates,
     generate_supervised_dataset,
     hand_potential,
@@ -113,23 +113,32 @@ class RulesAndCoreTest(unittest.TestCase):
         break_shape = hand.copy()
         break_shape[0] -= 1
 
-        self.assertGreater(discard_reward(hand, 33, keep_shape), discard_reward(hand, 0, break_shape))
-        self.assertAlmostEqual(
-            rules_discard_reward(hand, keep_shape),
-            reference_rules.discard_reward(hand, keep_shape),
-        )
+        keep_reward = discard_reward_for_action(hand, 33)
+        break_reward = discard_reward_for_action(hand, 0)
 
-    def test_discard_reward_candidates_match_single_rewards(self):
+        self.assertGreater(keep_reward, break_reward)
+        self.assertAlmostEqual(keep_reward, reference_rules.discard_reward(hand, keep_shape))
+        self.assertAlmostEqual(break_reward, reference_rules.discard_reward(hand, break_shape))
+
+    def test_discard_reward_batches_and_candidates_match_single_rewards(self):
         hand = np.zeros(34, dtype=np.int32)
         for idx in [0, 0, 1, 2, 3, 5, 6, 7, 18, 18, 19, 20, 31, 33]:
             hand[idx] += 1
 
+        actions = np.flatnonzero(hand > 0).astype(np.int64)
+        batch_rewards = discard_rewards_for_actions(
+            np.repeat(hand.reshape(1, 34), len(actions), axis=0).reshape(-1),
+            actions,
+        )
         rewards = dict(discard_reward_candidates(hand))
-        self.assertEqual(set(rewards), set(np.flatnonzero(hand > 0)))
-        for discard_index, reward in rewards.items():
+        self.assertEqual(set(rewards), set(actions))
+        for discard_index, batch_reward in zip(actions, batch_rewards):
             after = hand.copy()
             after[discard_index] -= 1
-            self.assertAlmostEqual(reward, rules_discard_reward(hand, after))
+            single_reward = discard_reward_for_action(hand, int(discard_index))
+            self.assertAlmostEqual(float(batch_reward), single_reward)
+            self.assertAlmostEqual(rewards[int(discard_index)], single_reward)
+            self.assertAlmostEqual(single_reward, reference_rules.discard_reward(hand, after))
 
     def test_rust_supervised_dataset_uses_candidate_rewards(self):
         flat_states, flat_rewards = generate_supervised_dataset(64, 2026)

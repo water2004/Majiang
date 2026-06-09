@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -31,6 +33,14 @@ struct SearchState {
     pairs: u8,
 }
 
+struct SplitMix64 {
+    state: u64,
+}
+
+thread_local! {
+    static SHAPE_CACHE: RefCell<ShapeCache> = RefCell::new(ShapeCache::new());
+}
+
 fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
     let sequence: Vec<i32> = values.extract()?;
     if sequence.len() < 34 {
@@ -48,8 +58,11 @@ struct EvalCache {
     win_cache: HashMap<[i32; 34], bool>,
     wait_cache: HashMap<[i32; 34], i32>,
     shanten_cache: HashMap<[i32; 34], i32>,
-    suit_block_cache: HashMap<u32, Vec<BlockState>>,
-    honor_block_cache: HashMap<u32, Vec<BlockState>>,
+}
+
+struct ShapeCache {
+    suit_block_cache: HashMap<u32, Arc<Vec<BlockState>>>,
+    honor_block_cache: HashMap<u32, Arc<Vec<BlockState>>>,
     suit_meld_cache: HashMap<u32, bool>,
 }
 
@@ -59,12 +72,39 @@ impl EvalCache {
             win_cache: HashMap::with_capacity(4096),
             wait_cache: HashMap::with_capacity(1024),
             shanten_cache: HashMap::with_capacity(4096),
+        }
+    }
+}
+
+impl ShapeCache {
+    fn new() -> Self {
+        Self {
             suit_block_cache: HashMap::with_capacity(2048),
             honor_block_cache: HashMap::with_capacity(512),
             suit_meld_cache: HashMap::with_capacity(2048),
         }
     }
+}
 
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut value = self.state;
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D049BB133111EB);
+        value ^ (value >> 31)
+    }
+
+    fn next_bounded(&mut self, upper_exclusive: usize) -> usize {
+        (self.next_u64() % upper_exclusive as u64) as usize
+    }
+}
+
+impl EvalCache {
     fn is_winning_hand(&mut self, tiles: [i32; 34]) -> bool {
         if tiles.iter().sum::<i32>() != 14 {
             return false;
@@ -155,7 +195,12 @@ impl EvalCache {
 
     fn tiles_can_form_melds(&mut self, tiles: &[i32; 34]) -> bool {
         for suit_start in [0, 9, 18] {
-            if !self.suit_key_can_form_melds(suit_key(tiles, suit_start)) {
+            let can_form = SHAPE_CACHE.with(|cache| {
+                cache
+                    .borrow_mut()
+                    .suit_key_can_form_melds(suit_key(tiles, suit_start))
+            });
+            if !can_form {
                 return false;
             }
         }
@@ -163,6 +208,35 @@ impl EvalCache {
         (27..34).all(|index| tiles[index] % 3 == 0)
     }
 
+    fn standard_shanten(&mut self, tiles: [i32; 34]) -> i32 {
+        SHAPE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let suits = [
+                cache.suit_blocks(suit_key(&tiles, 0)),
+                cache.suit_blocks(suit_key(&tiles, 9)),
+                cache.suit_blocks(suit_key(&tiles, 18)),
+            ];
+            let honors = cache.honor_blocks(honor_key(&tiles));
+            let mut best = 8;
+
+            for first in suits[0].iter() {
+                for second in suits[1].iter() {
+                    let partial = first.combine(*second);
+                    for third in suits[2].iter() {
+                        let partial = partial.combine(*third);
+                        for honor in honors.iter() {
+                            best = best.min(standard_shanten_from_blocks(partial.combine(*honor)));
+                        }
+                    }
+                }
+            }
+
+            best
+        })
+    }
+}
+
+impl ShapeCache {
     fn suit_key_can_form_melds(&mut self, key: u32) -> bool {
         if let Some(&result) = self.suit_meld_cache.get(&key) {
             return result;
@@ -195,31 +269,7 @@ impl EvalCache {
         result
     }
 
-    fn standard_shanten(&mut self, tiles: [i32; 34]) -> i32 {
-        let suits = [
-            self.suit_blocks(suit_key(&tiles, 0)),
-            self.suit_blocks(suit_key(&tiles, 9)),
-            self.suit_blocks(suit_key(&tiles, 18)),
-        ];
-        let honors = self.honor_blocks(honor_key(&tiles));
-        let mut best = 8;
-
-        for first in &suits[0] {
-            for second in &suits[1] {
-                let partial = first.combine(*second);
-                for third in &suits[2] {
-                    let partial = partial.combine(*third);
-                    for honor in &honors {
-                        best = best.min(standard_shanten_from_blocks(partial.combine(*honor)));
-                    }
-                }
-            }
-        }
-
-        best
-    }
-
-    fn suit_blocks(&mut self, key: u32) -> Vec<BlockState> {
+    fn suit_blocks(&mut self, key: u32) -> Arc<Vec<BlockState>> {
         if let Some(result) = self.suit_block_cache.get(&key) {
             return result.clone();
         }
@@ -235,11 +285,12 @@ impl EvalCache {
             &mut results,
         );
         normalize_blocks(&mut results);
-        self.suit_block_cache.insert(key, results.clone());
+        let results = Arc::new(results);
+        self.suit_block_cache.insert(key, Arc::clone(&results));
         results
     }
 
-    fn honor_blocks(&mut self, key: u32) -> Vec<BlockState> {
+    fn honor_blocks(&mut self, key: u32) -> Arc<Vec<BlockState>> {
         if let Some(result) = self.honor_block_cache.get(&key) {
             return result.clone();
         }
@@ -255,7 +306,8 @@ impl EvalCache {
             &mut results,
         );
         normalize_blocks(&mut results);
-        self.honor_block_cache.insert(key, results.clone());
+        let results = Arc::new(results);
+        self.honor_block_cache.insert(key, Arc::clone(&results));
         results
     }
 }
@@ -667,7 +719,39 @@ fn discard_reward_impl(cache: &mut EvalCache, before: [i32; 34], after: [i32; 34
 
 #[pyfunction]
 fn discard_reward_candidates(hand_before: &Bound<'_, PyAny>) -> PyResult<Vec<(usize, f64)>> {
-    let mut hand_counts = read_counts(hand_before)?;
+    Ok(discard_reward_candidates_impl(read_counts(hand_before)?))
+}
+
+#[pyfunction]
+fn generate_supervised_dataset(data_size: usize, seed: u64) -> PyResult<(Vec<f32>, Vec<f32>)> {
+    let mut rng = SplitMix64::new(seed);
+    let mut states = vec![0.0_f32; data_size * 69];
+    let mut rewards = vec![0.0_f32; data_size];
+    let mut cursor = 0;
+
+    while cursor < data_size {
+        let hand_counts = sample_hand_counts(&mut rng, 14);
+        let candidates = discard_reward_candidates_impl(hand_counts);
+
+        for (action_index, reward) in candidates {
+            if cursor >= data_size {
+                break;
+            }
+
+            let offset = cursor * 69;
+            states[offset] = action_index as f32;
+            for tile_index in 0..34 {
+                states[offset + 1 + tile_index] = hand_counts[tile_index] as f32;
+            }
+            rewards[cursor] = reward.clamp(-8.0, 8.0) as f32;
+            cursor += 1;
+        }
+    }
+
+    Ok((states, rewards))
+}
+
+fn discard_reward_candidates_impl(mut hand_counts: [i32; 34]) -> Vec<(usize, f64)> {
     let mut cache = EvalCache::new();
     let mut scores = Vec::with_capacity(14);
     let mut best_score = f64::NEG_INFINITY;
@@ -684,10 +768,28 @@ fn discard_reward_candidates(hand_before: &Bound<'_, PyAny>) -> PyResult<Vec<(us
         scores.push((discard_index, score));
     }
 
-    Ok(scores
+    scores
         .into_iter()
         .map(|(discard_index, score)| (discard_index, (score - best_score - 0.01).clamp(-8.0, 8.0)))
-        .collect())
+        .collect()
+}
+
+fn sample_hand_counts(rng: &mut SplitMix64, tile_count: usize) -> [i32; 34] {
+    let mut wall = [0_usize; 136];
+    for (offset, tile) in wall.iter_mut().enumerate() {
+        *tile = offset / 4;
+    }
+
+    for index in 0..tile_count {
+        let swap_index = index + rng.next_bounded(wall.len() - index);
+        wall.swap(index, swap_index);
+    }
+
+    let mut counts = [0_i32; 34];
+    for &tile_index in &wall[..tile_count] {
+        counts[tile_index] += 1;
+    }
+    counts
 }
 
 #[pyfunction]
@@ -751,6 +853,7 @@ fn _rules(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(hand_potential, module)?)?;
     module.add_function(wrap_pyfunction!(discard_reward, module)?)?;
     module.add_function(wrap_pyfunction!(discard_reward_candidates, module)?)?;
+    module.add_function(wrap_pyfunction!(generate_supervised_dataset, module)?)?;
     module.add_function(wrap_pyfunction!(index_to_card, module)?)?;
     module.add_function(wrap_pyfunction!(card_to_index, module)?)?;
     Ok(())

@@ -8,33 +8,16 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 
-from mahjong_ai.features import MAX_TARGET_VALUE, build_action_state
-from mahjong_ai.game import TileCounter, TileWall
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, PLOT_DIR, ensure_parent
-from mahjong_ai.rules import discard_reward_candidates
+from mahjong_ai.rules import generate_supervised_dataset
 
 
-def generate_dataset(data_size):
-    states = np.empty((data_size, 69), dtype=np.float32)
-    rewards = np.empty((data_size, 1), dtype=np.float32)
-    cursor = 0
-
-    while cursor < data_size:
-        wall = TileWall()
-        hand = TileCounter()
-        for _ in range(14):
-            hand.add_card(wall.draw())
-
-        discards = np.zeros(34, dtype=np.int32)
-        for action_index, reward in discard_reward_candidates(hand.data):
-            states[cursor] = build_action_state(hand.data, discards, action_index)
-            rewards[cursor, 0] = np.clip(reward, -MAX_TARGET_VALUE, MAX_TARGET_VALUE)
-            cursor += 1
-            if cursor >= data_size:
-                break
-
-    order = np.random.permutation(data_size)
+def generate_dataset(data_size, seed):
+    flat_states, flat_rewards = generate_supervised_dataset(data_size, seed)
+    states = np.asarray(flat_states, dtype=np.float32).reshape(data_size, 69)
+    rewards = np.asarray(flat_rewards, dtype=np.float32).reshape(data_size, 1)
+    order = np.random.default_rng(seed).permutation(data_size)
     return states[order], rewards[order]
 
 
@@ -47,6 +30,7 @@ def build_arg_parser():
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--regenerate-data-each-epoch", action="store_true")
     parser.add_argument("--best-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model.pth"))
     parser.add_argument("--final-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model_final.pth"))
     parser.add_argument("--plot-path", type=str, default=str(PLOT_DIR / "supervised_loss.png"))
@@ -84,10 +68,19 @@ def main(argv=None):
     loss_history = []
     best_loss = float("inf")
     progress = tqdm(range(args.epochs))
+    cached_dataset = None
+    if not args.regenerate_data_each_epoch:
+        cached_dataset = generate_dataset(args.data_size, args.seed)
 
     for epoch in progress:
         model.train()
-        states, rewards = generate_dataset(args.data_size)
+        if cached_dataset is None:
+            states, rewards = generate_dataset(args.data_size, args.seed + epoch)
+        else:
+            states, rewards = cached_dataset
+            order = np.random.default_rng(args.seed + epoch).permutation(args.data_size)
+            states = states[order]
+            rewards = rewards[order]
         states = torch.as_tensor(states, dtype=torch.float32, device=device)
         rewards = torch.as_tensor(rewards, dtype=torch.float32, device=device)
 

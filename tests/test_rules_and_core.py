@@ -21,6 +21,7 @@ from mahjong_ai.rules import (
     count_waiting_tiles,
     discard_reward as rules_discard_reward,
     discard_reward_candidates,
+    generate_supervised_dataset,
     hand_potential,
     index_to_card,
     winning_draw_indices,
@@ -129,6 +130,22 @@ class RulesAndCoreTest(unittest.TestCase):
             after = hand.copy()
             after[discard_index] -= 1
             self.assertAlmostEqual(reward, rules_discard_reward(hand, after))
+
+    def test_rust_supervised_dataset_uses_candidate_rewards(self):
+        flat_states, flat_rewards = generate_supervised_dataset(64, 2026)
+        states = np.asarray(flat_states, dtype=np.float32).reshape(64, 69)
+        rewards = np.asarray(flat_rewards, dtype=np.float32)
+
+        self.assertEqual(states.shape, (64, 69))
+        self.assertEqual(rewards.shape, (64,))
+        for state, reward in zip(states, rewards):
+            action = int(state[0])
+            hand = state[1:35].astype(np.int32)
+            discards = state[35:69]
+            self.assertTrue(np.all(discards == 0))
+            self.assertGreater(hand[action], 0)
+            candidate_rewards = dict(discard_reward_candidates(hand))
+            self.assertAlmostEqual(float(reward), candidate_rewards[action], places=6)
 
     def test_tile_wall_draws_legal_tiles(self):
         wall = TileWall()

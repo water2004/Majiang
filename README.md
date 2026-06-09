@@ -81,6 +81,12 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 .\.venv\Scripts\python.exe -m mahjong_ai.training.supervised
 ```
 
+监督 warm-start 默认会先生成一份固定标签数据集，并在每个 epoch 重新洗牌复用；标签仍由 Rust full `hand_potential` 计算。想每个 epoch 重新采样新手牌时可以打开：
+
+```powershell
+.\train_supervised.ps1 -RegenerateDataEachEpoch
+```
+
 再跑自博弈训练：
 
 ```powershell

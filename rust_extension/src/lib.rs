@@ -1,8 +1,35 @@
+use std::collections::HashMap;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
 const ORPHAN_INDICES: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+const SUIT_POWERS: [u32; 9] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625];
+
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct BlockState {
+    melds: u8,
+    taatsu: u8,
+    pairs: u8,
+}
+
+impl BlockState {
+    fn combine(self, other: Self) -> Self {
+        Self {
+            melds: self.melds + other.melds,
+            taatsu: self.taatsu + other.taatsu,
+            pairs: self.pairs + other.pairs,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SearchState {
+    melds: u8,
+    taatsu: u8,
+    pairs: u8,
+}
 
 fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
     let sequence: Vec<i32> = values.extract()?;
@@ -17,46 +44,398 @@ fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
     Ok(counts)
 }
 
-fn is_complete_sets(tiles: &mut [i32; 34]) -> bool {
-    if tiles.iter().all(|&count| count == 0) {
-        return true;
-    }
+struct EvalCache {
+    win_cache: HashMap<[i32; 34], bool>,
+    wait_cache: HashMap<[i32; 34], i32>,
+    shanten_cache: HashMap<[i32; 34], i32>,
+    suit_block_cache: HashMap<u32, Vec<BlockState>>,
+    honor_block_cache: HashMap<u32, Vec<BlockState>>,
+    suit_meld_cache: HashMap<u32, bool>,
+}
 
-    for index in 0..34 {
-        if tiles[index] >= 3 {
-            tiles[index] -= 3;
-            if is_complete_sets(tiles) {
-                tiles[index] += 3;
-                return true;
-            }
-            tiles[index] += 3;
+impl EvalCache {
+    fn new() -> Self {
+        Self {
+            win_cache: HashMap::with_capacity(4096),
+            wait_cache: HashMap::with_capacity(1024),
+            shanten_cache: HashMap::with_capacity(4096),
+            suit_block_cache: HashMap::with_capacity(2048),
+            honor_block_cache: HashMap::with_capacity(512),
+            suit_meld_cache: HashMap::with_capacity(2048),
         }
     }
 
-    for index in 0..25 {
-        let can_start_sequence = index < 7 || (9..16).contains(&index) || (18..25).contains(&index);
-        if can_start_sequence && tiles[index] > 0 && tiles[index + 1] > 0 && tiles[index + 2] > 0
-        {
-            tiles[index] -= 1;
-            tiles[index + 1] -= 1;
-            tiles[index + 2] -= 1;
-            if is_complete_sets(tiles) {
-                tiles[index] += 1;
-                tiles[index + 1] += 1;
-                tiles[index + 2] += 1;
-                return true;
-            }
-            tiles[index] += 1;
-            tiles[index + 1] += 1;
-            tiles[index + 2] += 1;
+    fn is_winning_hand(&mut self, tiles: [i32; 34]) -> bool {
+        if tiles.iter().sum::<i32>() != 14 {
+            return false;
         }
+
+        if let Some(&result) = self.win_cache.get(&tiles) {
+            return result;
+        }
+
+        let result =
+            is_seven_pairs(&tiles) || is_thirteen_orphans(&tiles) || self.is_standard_win(tiles);
+        self.win_cache.insert(tiles, result);
+        result
     }
 
-    false
+    fn hand_shanten(&mut self, tiles: [i32; 34]) -> i32 {
+        if let Some(&result) = self.shanten_cache.get(&tiles) {
+            return result;
+        }
+
+        let result = self
+            .standard_shanten(tiles)
+            .min(seven_pairs_shanten(&tiles))
+            .min(thirteen_orphans_shanten(&tiles));
+        self.shanten_cache.insert(tiles, result);
+        result
+    }
+
+    fn count_waiting_tiles(&mut self, mut hand: [i32; 34]) -> i32 {
+        if let Some(&result) = self.wait_cache.get(&hand) {
+            return result;
+        }
+
+        let total_tiles = hand.iter().sum::<i32>();
+        let mut count = 0;
+
+        if total_tiles % 3 == 1 {
+            for draw_index in 0..34 {
+                if hand[draw_index] < 4 {
+                    hand[draw_index] += 1;
+                    if self.is_winning_hand(hand) {
+                        count += 1;
+                    }
+                    hand[draw_index] -= 1;
+                }
+            }
+            self.wait_cache.insert(hand, count);
+            return count;
+        }
+
+        for discard_index in 0..34 {
+            if hand[discard_index] == 0 {
+                continue;
+            }
+
+            hand[discard_index] -= 1;
+            for draw_index in 0..34 {
+                if hand[draw_index] < 4 {
+                    hand[draw_index] += 1;
+                    if self.is_winning_hand(hand) {
+                        count += 1;
+                    }
+                    hand[draw_index] -= 1;
+                }
+            }
+            hand[discard_index] += 1;
+        }
+
+        self.wait_cache.insert(hand, count);
+        count
+    }
+
+    fn is_standard_win(&mut self, mut tiles: [i32; 34]) -> bool {
+        for pair_index in 0..34 {
+            if tiles[pair_index] < 2 {
+                continue;
+            }
+
+            tiles[pair_index] -= 2;
+            if self.tiles_can_form_melds(&tiles) {
+                return true;
+            }
+            tiles[pair_index] += 2;
+        }
+
+        false
+    }
+
+    fn tiles_can_form_melds(&mut self, tiles: &[i32; 34]) -> bool {
+        for suit_start in [0, 9, 18] {
+            if !self.suit_key_can_form_melds(suit_key(tiles, suit_start)) {
+                return false;
+            }
+        }
+
+        (27..34).all(|index| tiles[index] % 3 == 0)
+    }
+
+    fn suit_key_can_form_melds(&mut self, key: u32) -> bool {
+        if let Some(&result) = self.suit_meld_cache.get(&key) {
+            return result;
+        }
+
+        let result = match first_suit_tile(key) {
+            None => true,
+            Some(index) => {
+                let count = suit_count(key, index);
+                let mut can_form = false;
+
+                if count >= 3 {
+                    can_form = self.suit_key_can_form_melds(key - 3 * SUIT_POWERS[index]);
+                }
+                if !can_form
+                    && index <= 6
+                    && suit_count(key, index + 1) > 0
+                    && suit_count(key, index + 2) > 0
+                {
+                    can_form = self.suit_key_can_form_melds(
+                        key - SUIT_POWERS[index] - SUIT_POWERS[index + 1] - SUIT_POWERS[index + 2],
+                    );
+                }
+
+                can_form
+            }
+        };
+
+        self.suit_meld_cache.insert(key, result);
+        result
+    }
+
+    fn standard_shanten(&mut self, tiles: [i32; 34]) -> i32 {
+        let suits = [
+            self.suit_blocks(suit_key(&tiles, 0)),
+            self.suit_blocks(suit_key(&tiles, 9)),
+            self.suit_blocks(suit_key(&tiles, 18)),
+        ];
+        let honors = self.honor_blocks(honor_key(&tiles));
+        let mut best = 8;
+
+        for first in &suits[0] {
+            for second in &suits[1] {
+                let partial = first.combine(*second);
+                for third in &suits[2] {
+                    let partial = partial.combine(*third);
+                    for honor in &honors {
+                        best = best.min(standard_shanten_from_blocks(partial.combine(*honor)));
+                    }
+                }
+            }
+        }
+
+        best
+    }
+
+    fn suit_blocks(&mut self, key: u32) -> Vec<BlockState> {
+        if let Some(result) = self.suit_block_cache.get(&key) {
+            return result.clone();
+        }
+
+        let mut results = Vec::new();
+        collect_suit_blocks(
+            key,
+            SearchState {
+                melds: 0,
+                taatsu: 0,
+                pairs: 0,
+            },
+            &mut results,
+        );
+        normalize_blocks(&mut results);
+        self.suit_block_cache.insert(key, results.clone());
+        results
+    }
+
+    fn honor_blocks(&mut self, key: u32) -> Vec<BlockState> {
+        if let Some(result) = self.honor_block_cache.get(&key) {
+            return result.clone();
+        }
+
+        let mut results = Vec::new();
+        collect_honor_blocks(
+            key,
+            SearchState {
+                melds: 0,
+                taatsu: 0,
+                pairs: 0,
+            },
+            &mut results,
+        );
+        normalize_blocks(&mut results);
+        self.honor_block_cache.insert(key, results.clone());
+        results
+    }
+}
+
+fn standard_shanten_from_blocks(blocks: BlockState) -> i32 {
+    if blocks.melds > 4 {
+        return 8;
+    }
+
+    let melds = i32::from(blocks.melds);
+    let taatsu = i32::from(blocks.taatsu);
+    let pairs = i32::from(blocks.pairs);
+    let open_slots = (4 - melds).max(0);
+    let without_head = 8 - 2 * melds - (taatsu + pairs).min(open_slots);
+    if pairs > 0 {
+        let with_head = 8 - 2 * melds - (taatsu + pairs - 1).min(open_slots) - 1;
+        without_head.min(with_head)
+    } else {
+        without_head
+    }
+}
+
+fn collect_suit_blocks(key: u32, state: SearchState, results: &mut Vec<BlockState>) {
+    if state.melds > 4 || state.taatsu + state.pairs > 5 {
+        return;
+    }
+
+    let Some(index) = first_suit_tile(key) else {
+        results.push(BlockState {
+            melds: state.melds,
+            taatsu: state.taatsu,
+            pairs: state.pairs,
+        });
+        return;
+    };
+
+    let count = suit_count(key, index);
+    if count >= 3 {
+        collect_suit_blocks(
+            key - 3 * SUIT_POWERS[index],
+            SearchState {
+                melds: state.melds + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    if index <= 6 && suit_count(key, index + 1) > 0 && suit_count(key, index + 2) > 0 {
+        collect_suit_blocks(
+            key - SUIT_POWERS[index] - SUIT_POWERS[index + 1] - SUIT_POWERS[index + 2],
+            SearchState {
+                melds: state.melds + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    if count >= 2 {
+        collect_suit_blocks(
+            key - 2 * SUIT_POWERS[index],
+            SearchState {
+                pairs: state.pairs + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    if index <= 7 && suit_count(key, index + 1) > 0 {
+        collect_suit_blocks(
+            key - SUIT_POWERS[index] - SUIT_POWERS[index + 1],
+            SearchState {
+                taatsu: state.taatsu + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    if index <= 6 && suit_count(key, index + 2) > 0 {
+        collect_suit_blocks(
+            key - SUIT_POWERS[index] - SUIT_POWERS[index + 2],
+            SearchState {
+                taatsu: state.taatsu + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    collect_suit_blocks(key - SUIT_POWERS[index], state, results);
+}
+
+fn collect_honor_blocks(key: u32, state: SearchState, results: &mut Vec<BlockState>) {
+    if state.melds > 4 || state.taatsu + state.pairs > 5 {
+        return;
+    }
+
+    let Some(index) = first_honor_tile(key) else {
+        results.push(BlockState {
+            melds: state.melds,
+            taatsu: state.taatsu,
+            pairs: state.pairs,
+        });
+        return;
+    };
+
+    let count = honor_count(key, index);
+    if count >= 3 {
+        collect_honor_blocks(
+            key - 3 * SUIT_POWERS[index],
+            SearchState {
+                melds: state.melds + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    if count >= 2 {
+        collect_honor_blocks(
+            key - 2 * SUIT_POWERS[index],
+            SearchState {
+                pairs: state.pairs + 1,
+                ..state
+            },
+            results,
+        );
+    }
+
+    collect_honor_blocks(key - SUIT_POWERS[index], state, results);
+}
+
+fn normalize_blocks(results: &mut Vec<BlockState>) {
+    results.sort_unstable();
+    results.dedup();
+}
+
+fn honor_key(tiles: &[i32; 34]) -> u32 {
+    let mut key = 0;
+    for offset in 0..7 {
+        key += tiles[27 + offset].max(0) as u32 * SUIT_POWERS[offset];
+    }
+    key
+}
+
+fn honor_count(key: u32, index: usize) -> u32 {
+    (key / SUIT_POWERS[index]) % 5
+}
+
+fn first_honor_tile(key: u32) -> Option<usize> {
+    (0..7).find(|&index| honor_count(key, index) > 0)
+}
+
+fn suit_key(tiles: &[i32; 34], start: usize) -> u32 {
+    let mut key = 0;
+    for offset in 0..9 {
+        key += tiles[start + offset].max(0) as u32 * SUIT_POWERS[offset];
+    }
+    key
+}
+
+fn suit_count(key: u32, index: usize) -> u32 {
+    (key / SUIT_POWERS[index]) % 5
+}
+
+fn first_suit_tile(key: u32) -> Option<usize> {
+    (0..9).find(|&index| suit_count(key, index) > 0)
 }
 
 fn is_seven_pairs(tiles: &[i32; 34]) -> bool {
     tiles.iter().sum::<i32>() == 14 && tiles.iter().filter(|&&count| count == 2).count() == 7
+}
+
+fn seven_pairs_shanten(tiles: &[i32; 34]) -> i32 {
+    let pairs = tiles.iter().filter(|&&count| count >= 2).count() as i32;
+    let unique = tiles.iter().filter(|&&count| count > 0).count() as i32;
+    6 - pairs + (7 - unique).max(0)
 }
 
 fn is_thirteen_orphans(tiles: &[i32; 34]) -> bool {
@@ -80,83 +459,44 @@ fn is_thirteen_orphans(tiles: &[i32; 34]) -> bool {
     has_pair
 }
 
-fn is_winning_hand(mut tiles: [i32; 34]) -> bool {
-    if tiles.iter().sum::<i32>() != 14 {
-        return false;
-    }
-
-    if is_seven_pairs(&tiles) || is_thirteen_orphans(&tiles) {
-        return true;
-    }
-
-    for index in 0..34 {
-        if tiles[index] >= 2 {
-            tiles[index] -= 2;
-            if is_complete_sets(&mut tiles) {
-                return true;
-            }
-            tiles[index] += 2;
-        }
-    }
-
-    false
-}
-
-fn count_waiting_tiles_impl(mut hand: [i32; 34]) -> i32 {
-    let total_tiles = hand.iter().sum::<i32>();
-    let mut count = 0;
-
-    if total_tiles % 3 == 1 {
-        for draw_index in 0..34 {
-            if hand[draw_index] < 4 {
-                hand[draw_index] += 1;
-                if is_winning_hand(hand) {
-                    count += 1;
-                }
-                hand[draw_index] -= 1;
-            }
-        }
-        return count;
-    }
-
-    let possible_draws: Vec<usize> = (0..34).filter(|&draw_index| hand[draw_index] < 4).collect();
-    for discard_index in 0..34 {
-        if hand[discard_index] == 0 {
-            continue;
-        }
-
-        hand[discard_index] -= 1;
-        for &draw_index in &possible_draws {
-            hand[draw_index] += 1;
-            if is_winning_hand(hand) {
-                count += 1;
-            }
-            hand[draw_index] -= 1;
-        }
-        hand[discard_index] += 1;
-    }
-
-    count
+fn thirteen_orphans_shanten(tiles: &[i32; 34]) -> i32 {
+    let unique = ORPHAN_INDICES
+        .iter()
+        .filter(|&&index| tiles[index] > 0)
+        .count() as i32;
+    let has_pair = ORPHAN_INDICES.iter().any(|&index| tiles[index] >= 2);
+    13 - unique - if has_pair { 1 } else { 0 }
 }
 
 #[pyfunction]
 fn check_win(tiles: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(is_winning_hand(read_counts(tiles)?))
+    let mut cache = EvalCache::new();
+    Ok(cache.is_winning_hand(read_counts(tiles)?))
 }
 
 #[pyfunction]
 fn count_waiting_tiles(hand: &Bound<'_, PyAny>) -> PyResult<i32> {
-    Ok(count_waiting_tiles_impl(read_counts(hand)?))
+    let mut cache = EvalCache::new();
+    Ok(cache.count_waiting_tiles(read_counts(hand)?))
 }
 
 #[pyfunction]
 fn winning_draw_indices(hand: &Bound<'_, PyAny>, rest: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     let hand_counts = read_counts(hand)?;
     let rest_counts = read_counts(rest)?;
-    Ok(winning_draw_indices_impl(hand_counts, &rest_counts))
+    let mut cache = EvalCache::new();
+    Ok(winning_draw_indices_impl(
+        &mut cache,
+        hand_counts,
+        &rest_counts,
+    ))
 }
 
-fn winning_draw_indices_impl(mut hand_counts: [i32; 34], rest_counts: &[i32; 34]) -> Vec<usize> {
+fn winning_draw_indices_impl(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+    rest_counts: &[i32; 34],
+) -> Vec<usize> {
     let mut winning_draws = Vec::with_capacity(34);
 
     for draw_index in 0..34 {
@@ -165,7 +505,7 @@ fn winning_draw_indices_impl(mut hand_counts: [i32; 34], rest_counts: &[i32; 34]
         }
 
         hand_counts[draw_index] += 1;
-        if is_winning_hand(hand_counts) {
+        if cache.is_winning_hand(hand_counts) {
             winning_draws.push(draw_index);
         }
         hand_counts[draw_index] -= 1;
@@ -174,8 +514,12 @@ fn winning_draw_indices_impl(mut hand_counts: [i32; 34], rest_counts: &[i32; 34]
     winning_draws
 }
 
-fn useful_draw_indices(mut hand: [i32; 34], rest: &[i32; 34]) -> Vec<usize> {
-    let current_waits = count_waiting_tiles_impl(hand);
+fn useful_draw_indices(
+    cache: &mut EvalCache,
+    mut hand: [i32; 34],
+    rest: &[i32; 34],
+    current_shanten: i32,
+) -> Vec<usize> {
     let mut useful_draws = Vec::with_capacity(34);
 
     for draw_index in 0..34 {
@@ -184,21 +528,13 @@ fn useful_draw_indices(mut hand: [i32; 34], rest: &[i32; 34]) -> Vec<usize> {
         }
 
         hand[draw_index] += 1;
-        if is_winning_hand(hand) {
-            useful_draws.push(draw_index);
+        let best_shanten_after_draw = if cache.is_winning_hand(hand) {
+            -1
         } else {
-            let mut best_waits_after_discard = 0;
-            for discard_index in 0..34 {
-                if hand[discard_index] > 0 {
-                    hand[discard_index] -= 1;
-                    let waits = count_waiting_tiles_impl(hand);
-                    hand[discard_index] += 1;
-                    best_waits_after_discard = best_waits_after_discard.max(waits);
-                }
-            }
-            if best_waits_after_discard > current_waits {
-                useful_draws.push(draw_index);
-            }
+            best_post_discard_shanten(cache, hand)
+        };
+        if best_shanten_after_draw < current_shanten {
+            useful_draws.push(draw_index);
         }
         hand[draw_index] -= 1;
     }
@@ -206,36 +542,127 @@ fn useful_draw_indices(mut hand: [i32; 34], rest: &[i32; 34]) -> Vec<usize> {
     useful_draws
 }
 
-#[pyfunction]
-fn hand_potential(hand: &Bound<'_, PyAny>, rest: Option<&Bound<'_, PyAny>>) -> PyResult<(i32, i32, i32)> {
-    let hand_counts = read_counts(hand)?;
-    let rest_counts = match rest {
-        Some(values) => read_counts(values)?,
-        None => {
-            let mut counts = [4_i32; 34];
-            for index in 0..34 {
-                counts[index] = (counts[index] - hand_counts[index]).max(0);
-            }
-            counts
+fn best_post_discard_shanten(cache: &mut EvalCache, mut hand_counts: [i32; 34]) -> i32 {
+    let mut best_shanten = 8;
+    for discard_index in 0..34 {
+        if hand_counts[discard_index] == 0 {
+            continue;
         }
-    };
 
-    let waits = count_waiting_tiles_impl(hand_counts);
-    if waits > 0 {
-        let live_waits = winning_draw_indices_impl(hand_counts, &rest_counts);
+        hand_counts[discard_index] -= 1;
+        best_shanten = best_shanten.min(cache.hand_shanten(hand_counts));
+        hand_counts[discard_index] += 1;
+    }
+
+    if best_shanten == 8 {
+        cache.hand_shanten(hand_counts)
+    } else {
+        best_shanten
+    }
+}
+
+fn hand_potential_impl(
+    cache: &mut EvalCache,
+    hand_counts: [i32; 34],
+    rest_counts: &[i32; 34],
+) -> (i32, i32, i32) {
+    let shanten = cache.hand_shanten(hand_counts);
+    if shanten < 0 {
+        return (shanten, 0, 0);
+    }
+
+    if shanten == 0 {
+        let live_waits = winning_draw_indices_impl(cache, hand_counts, rest_counts);
         let live_copies = live_waits
             .iter()
             .map(|&draw_index| rest_counts[draw_index].max(0))
             .sum::<i32>();
-        return Ok((0, live_waits.len() as i32, live_copies));
+        return (0, live_waits.len() as i32, live_copies);
     }
 
-    let useful_draws = useful_draw_indices(hand_counts, &rest_counts);
+    let useful_draws = useful_draw_indices(cache, hand_counts, rest_counts, shanten);
     let useful_copies = useful_draws
         .iter()
         .map(|&draw_index| rest_counts[draw_index].max(0))
         .sum::<i32>();
-    Ok((1, useful_draws.len() as i32, useful_copies))
+    (shanten, useful_draws.len() as i32, useful_copies)
+}
+
+fn default_rest_after_hand(hand_counts: &[i32; 34]) -> [i32; 34] {
+    let mut rest = [4_i32; 34];
+    for index in 0..34 {
+        rest[index] = (rest[index] - hand_counts[index]).max(0);
+    }
+    rest
+}
+
+fn potential_score(potential: (i32, i32, i32)) -> f64 {
+    let (shanten, useful_types, useful_copies) = potential;
+    -f64::from(shanten) + 0.05 * f64::from(useful_types) + 0.01 * f64::from(useful_copies)
+}
+
+fn score_hand_potential(cache: &mut EvalCache, hand_counts: [i32; 34]) -> f64 {
+    let rest = default_rest_after_hand(&hand_counts);
+    potential_score(hand_potential_impl(cache, hand_counts, &rest))
+}
+
+fn post_discard_scores(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+    chosen_after: &[i32; 34],
+) -> (f64, Option<f64>) {
+    let mut best_score = f64::NEG_INFINITY;
+    let mut chosen_score = None;
+
+    for discard_index in 0..34 {
+        if hand_counts[discard_index] == 0 {
+            continue;
+        }
+
+        hand_counts[discard_index] -= 1;
+        let score = score_hand_potential(cache, hand_counts);
+        if chosen_score.is_none() && &hand_counts == chosen_after {
+            chosen_score = Some(score);
+        }
+        hand_counts[discard_index] += 1;
+        best_score = best_score.max(score);
+    }
+
+    let best_score = if best_score.is_finite() {
+        best_score
+    } else {
+        score_hand_potential(cache, hand_counts)
+    };
+    (best_score, chosen_score)
+}
+
+#[pyfunction]
+fn hand_potential(
+    hand: &Bound<'_, PyAny>,
+    rest: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(i32, i32, i32)> {
+    let hand_counts = read_counts(hand)?;
+    let rest_counts = match rest {
+        Some(values) => read_counts(values)?,
+        None => default_rest_after_hand(&hand_counts),
+    };
+    let mut cache = EvalCache::new();
+
+    Ok(hand_potential_impl(&mut cache, hand_counts, &rest_counts))
+}
+
+#[pyfunction]
+fn discard_reward(hand_before: &Bound<'_, PyAny>, hand_after: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let before = read_counts(hand_before)?;
+    let after = read_counts(hand_after)?;
+    let mut cache = EvalCache::new();
+    Ok(discard_reward_impl(&mut cache, before, after))
+}
+
+fn discard_reward_impl(cache: &mut EvalCache, before: [i32; 34], after: [i32; 34]) -> f64 {
+    let (before_score, chosen_score) = post_discard_scores(cache, before, &after);
+    let after_score = chosen_score.unwrap_or_else(|| score_hand_potential(cache, after));
+    (after_score - before_score - 0.01).clamp(-8.0, 8.0)
 }
 
 #[pyfunction]
@@ -297,6 +724,7 @@ fn _rules(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(count_waiting_tiles, module)?)?;
     module.add_function(wrap_pyfunction!(winning_draw_indices, module)?)?;
     module.add_function(wrap_pyfunction!(hand_potential, module)?)?;
+    module.add_function(wrap_pyfunction!(discard_reward, module)?)?;
     module.add_function(wrap_pyfunction!(index_to_card, module)?)?;
     module.add_function(wrap_pyfunction!(card_to_index, module)?)?;
     Ok(())

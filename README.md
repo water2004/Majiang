@@ -101,7 +101,7 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 
 训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
 
-中间奖励使用规则势函数塑形：先比较弃牌后是否进入听牌，再比较 live wait 类型数和剩余张数。终局胜负奖励仍然是主信号，训练代码不再使用手写 pattern/near-win 启发式分数。
+中间奖励使用 Rust 规则势函数塑形：`hand_potential` 会计算标准型、七对子、十三幺里的最小向听数，并统计能降低向听数的 live ukeire 类型数和剩余张数；听牌时统计真实胡牌张。弃牌奖励比较当前手牌所有合法弃牌里的最佳势函数分数和实际弃牌后的势函数分数，终局胜负奖励仍然是主信号。训练代码不再使用手写 pattern/near-win 启发式分数。
 
 评估候选模型：
 

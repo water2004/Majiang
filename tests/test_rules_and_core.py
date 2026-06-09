@@ -19,6 +19,7 @@ from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.rules import (
     check_win,
     count_waiting_tiles,
+    discard_reward as rules_discard_reward,
     hand_potential,
     index_to_card,
     winning_draw_indices,
@@ -66,6 +67,26 @@ class RulesAndCoreTest(unittest.TestCase):
 
         self.assertEqual(winning_draw_indices(hand, rest), expected)
 
+    def test_waiting_tiles_can_redraw_a_discarded_quad_tile(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9]:
+            hand[idx] += 1
+
+        old_bug_count = 0
+        possible_draws = [draw_index for draw_index in range(34) if hand[draw_index] < 4]
+        for discard_index in np.flatnonzero(hand > 0):
+            hand[discard_index] -= 1
+            for draw_index in possible_draws:
+                hand[draw_index] += 1
+                if check_win(hand):
+                    old_bug_count += 1
+                hand[draw_index] -= 1
+            hand[discard_index] += 1
+
+        expected = reference_rules.count_waiting_tiles(hand)
+        self.assertGreater(expected, old_bug_count)
+        self.assertEqual(count_waiting_tiles(hand), expected)
+
     def test_rust_rules_match_python_reference_on_sampled_hands(self):
         rng = np.random.default_rng(2026)
         for tile_count in (13, 14):
@@ -78,6 +99,7 @@ class RulesAndCoreTest(unittest.TestCase):
                 self.assertEqual(check_win(hand), reference_rules.check_win(hand))
                 self.assertEqual(count_waiting_tiles(hand), reference_rules.count_waiting_tiles(hand))
                 self.assertEqual(winning_draw_indices(hand, rest), reference_rules.winning_draw_indices(hand, rest))
+                self.assertEqual(hand_potential(hand, rest), reference_rules.hand_potential(hand, rest))
 
     def test_discard_reward_prefers_higher_potential_discards(self):
         hand = np.zeros(34, dtype=np.int32)
@@ -90,6 +112,10 @@ class RulesAndCoreTest(unittest.TestCase):
         break_shape[0] -= 1
 
         self.assertGreater(discard_reward(hand, 33, keep_shape), discard_reward(hand, 0, break_shape))
+        self.assertAlmostEqual(
+            rules_discard_reward(hand, keep_shape),
+            reference_rules.discard_reward(hand, keep_shape),
+        )
 
     def test_tile_wall_draws_legal_tiles(self):
         wall = TileWall()

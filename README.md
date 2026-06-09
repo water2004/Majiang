@@ -26,6 +26,7 @@ rust_extension/
   pyproject.toml           # maturin 构建配置
   src/lib.rs               # 规则热路径实现
 
+*.ps1                      # 根目录便捷脚本
 artifacts/                 # 训练输出、权重、日志，默认不进 git
 tests/                     # 基础规则和训练入口测试
 ```
@@ -48,7 +49,33 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 
 ## 使用
 
-先训练监督基座模型：
+根目录提供了常用脚本，推荐日常直接用这些：
+
+```powershell
+.\build_rules.ps1
+.\train_supervised.ps1
+.\train_self_play.ps1
+```
+
+第一次想快速确认环境和训练链路，可以跑 smoke：
+
+```powershell
+.\train_smoke.ps1
+```
+
+显存较小时可以调低并行度：
+
+```powershell
+.\train_self_play.ps1 -Epochs 200 -ParallelGames 8 -InferenceBatchSize 4096
+```
+
+脚本底层仍然调用包入口；需要临时传高级参数时，直接追加到底层参数：
+
+```powershell
+.\train_self_play.ps1 -Epochs 100 --epsilon-start 0.25 --seed 7
+```
+
+等价的完整包入口如下。先训练监督基座模型：
 
 ```powershell
 .\.venv\Scripts\python.exe -m mahjong_ai.training.supervised
@@ -71,12 +98,16 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 评估候选模型：
 
 ```powershell
+.\evaluate.ps1 -Games 100
+
 .\.venv\Scripts\python.exe -m mahjong_ai.evaluation --candidate artifacts\checkpoints\self_play_model.pth --baseline artifacts\checkpoints\base_model.pth --games 1000
 ```
 
 查看训练历史：
 
 ```powershell
+.\monitor.ps1
+
 .\.venv\Scripts\python.exe -m mahjong_ai.monitor
 ```
 
@@ -105,6 +136,8 @@ GUI 是可选功能，需要额外安装 `PySide6`：
 ## 验证
 
 ```powershell
+.\test.ps1
+
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 .\.venv\Scripts\python.exe -m compileall mahjong_ai tests
 cargo check --manifest-path rust_extension\Cargo.toml

@@ -4,6 +4,7 @@ report/
 history*
 *.pth
 *.pyc
+*.pdb
 __pycache__/
 .pytest_cache/
 cpp_extension/build/

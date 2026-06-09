@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from mahjong_ai.rules import analyze_hand, card_to_index, check_win, winning_draw_indices
+from mahjong_ai.rules import card_to_index, check_win, count_waiting_tiles, winning_draw_indices
 
 
 WIN_REWARD = 5.0
@@ -39,17 +39,37 @@ def available_action_indices(hand_counts):
 
 
 def discard_reward(hand_before, action, hand_after):
-    """Heuristic value for the hand after discarding one tile."""
-    hand = to_int_counts(hand_after)
-    waiting_types, pattern_score, near_win = analyze_hand(hand)
-    reward = TURN_PENALTY
-    reward += 0.45 * waiting_types
-    reward += 0.12 * float(pattern_score)
-    if waiting_types > 0:
-        reward += 0.8
-    if near_win:
-        reward += 0.3
+    """Potential-based shaping for one discard.
+
+    Lower shanten is better; among equal shanten states, more live useful
+    draws are better. Terminal win/loss rewards still dominate this shaping.
+    """
+    before_score = _best_post_discard_score(hand_before)
+    after_score = _potential_score(hand_after)
+    reward = TURN_PENALTY + after_score - before_score
     return float(np.clip(reward, -MAX_TARGET_VALUE, MAX_TARGET_VALUE))
+
+
+def _potential_score(hand_counts):
+    hand = to_int_counts(hand_counts)
+    waits = count_waiting_tiles(hand)
+    if waits <= 0:
+        return -1.0
+
+    rest = np.maximum(np.full(34, 4, dtype=np.int32) - hand, 0)
+    live_waits = winning_draw_indices(hand, rest)
+    live_copies = sum(int(rest[draw_index]) for draw_index in live_waits)
+    return 0.1 * float(len(live_waits)) + 0.02 * float(live_copies)
+
+
+def _best_post_discard_score(hand_counts):
+    hand = to_int_counts(hand_counts).copy()
+    scores = []
+    for action in available_action_indices(hand):
+        hand[action] -= 1
+        scores.append(_potential_score(hand))
+        hand[action] += 1
+    return max(scores) if scores else _potential_score(hand)
 
 
 @torch.no_grad()

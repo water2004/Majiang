@@ -51,47 +51,6 @@ def count_waiting_tiles(hand):
     return count
 
 
-def evaluate_hand(hand):
-    hand = np.asarray(hand, dtype=np.int32)
-    score = 0.0
-
-    score += float(np.count_nonzero(hand == 2)) * 0.1
-    score += float(np.count_nonzero(hand >= 3)) * 0.3
-
-    for start in (0, 9, 18):
-        for index in range(start, start + 7):
-            if hand[index] > 0 and hand[index + 1] > 0 and hand[index + 2] > 0:
-                score += 0.2
-
-    for index in range(34):
-        if hand[index] == 2:
-            score += 1.0
-        if index <= 24 and index % 9 <= 6:
-            if hand[index] > 0 and hand[index + 1] > 0:
-                score += 0.05
-            if hand[index] > 0 and hand[index + 2] > 0:
-                score += 0.02
-    return score
-
-
-def is_near_win(hand):
-    hand = np.asarray(hand, dtype=np.int32)
-    if int(np.count_nonzero(hand == 2)) >= 5:
-        return True
-
-    sequences = 0
-    for index in range(27):
-        if index % 9 <= 6 and hand[index] > 0 and hand[index + 1] > 0 and hand[index + 2] > 0:
-            sequences += 1
-
-    triplets = int(np.count_nonzero(hand >= 3))
-    return sequences + triplets >= 3
-
-
-def analyze_hand(hand):
-    return count_waiting_tiles(hand), evaluate_hand(hand), is_near_win(hand)
-
-
 def winning_draw_indices(hand, rest):
     hand = np.asarray(hand, dtype=np.int32).copy()
     rest = np.asarray(rest, dtype=np.int32)
@@ -104,6 +63,37 @@ def winning_draw_indices(hand, rest):
             draws.append(draw_index)
         hand[draw_index] -= 1
     return draws
+
+
+def hand_potential(hand, rest=None):
+    hand = np.asarray(hand, dtype=np.int32).copy()
+    if rest is None:
+        rest = np.maximum(np.full(34, 4, dtype=np.int32) - hand, 0)
+    else:
+        rest = np.asarray(rest, dtype=np.int32)
+
+    waits = count_waiting_tiles(hand)
+    if waits > 0:
+        live_waits = winning_draw_indices(hand, rest)
+        return 0, len(live_waits), int(sum(max(0, rest[index]) for index in live_waits))
+
+    useful_draws = []
+    for draw_index in np.flatnonzero(rest > 0):
+        hand[draw_index] += 1
+        if check_win(hand):
+            useful_draws.append(int(draw_index))
+        else:
+            best_waits = 0
+            for discard_index in np.flatnonzero(hand > 0):
+                hand[discard_index] -= 1
+                best_waits = max(best_waits, count_waiting_tiles(hand))
+                hand[discard_index] += 1
+            if best_waits > waits:
+                useful_draws.append(int(draw_index))
+        hand[draw_index] -= 1
+
+    useful_copies = int(sum(max(0, rest[index]) for index in useful_draws))
+    return 1, len(useful_draws), useful_copies
 
 
 def _is_complete_sets(tiles):

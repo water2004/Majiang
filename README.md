@@ -101,6 +101,8 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 
 训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
 
+中间奖励使用规则势函数塑形：先比较弃牌后是否进入听牌，再比较 live wait 类型数和剩余张数。终局胜负奖励仍然是主信号，训练代码不再使用手写 pattern/near-win 启发式分数。
+
 评估候选模型：
 
 ```powershell

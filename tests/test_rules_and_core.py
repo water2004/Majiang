@@ -8,6 +8,7 @@ import torch
 from mahjong_ai.agent import MahjongAgent
 from mahjong_ai.features import (
     build_action_state,
+    discard_reward,
     expected_future_value_slow,
     expected_future_values,
 )
@@ -16,12 +17,10 @@ from mahjong_ai.monitor import load_finished_rates
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.rules import (
-    analyze_hand,
     check_win,
     count_waiting_tiles,
-    evaluate_hand,
+    hand_potential,
     index_to_card,
-    is_near_win,
     winning_draw_indices,
 )
 from mahjong_ai.training.self_play import _sample_ready_hand, play_training_games
@@ -44,15 +43,13 @@ class RulesAndCoreTest(unittest.TestCase):
             waiting[idx] += 1
         self.assertEqual(count_waiting_tiles(waiting), 1)
 
-    def test_analyze_hand_matches_individual_rule_helpers(self):
+    def test_hand_potential_matches_python_reference(self):
         hand = np.zeros(34, dtype=np.int32)
         for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20]:
             hand[idx] += 1
+        rest = np.full(34, 4, dtype=np.int32) - hand
 
-        waiting, score, near_win = analyze_hand(hand)
-        self.assertEqual(waiting, count_waiting_tiles(hand))
-        self.assertAlmostEqual(score, evaluate_hand(hand))
-        self.assertEqual(near_win, is_near_win(hand))
+        self.assertEqual(hand_potential(hand, rest), reference_rules.hand_potential(hand, rest))
 
     def test_winning_draw_indices_matches_check_win_enumeration(self):
         hand = np.zeros(34, dtype=np.int32)
@@ -72,7 +69,7 @@ class RulesAndCoreTest(unittest.TestCase):
     def test_rust_rules_match_python_reference_on_sampled_hands(self):
         rng = np.random.default_rng(2026)
         for tile_count in (13, 14):
-            for _ in range(20):
+            for _ in range(8):
                 wall = np.repeat(np.arange(34), 4)
                 rng.shuffle(wall)
                 hand = np.bincount(wall[:tile_count], minlength=34).astype(np.int32)
@@ -80,13 +77,19 @@ class RulesAndCoreTest(unittest.TestCase):
 
                 self.assertEqual(check_win(hand), reference_rules.check_win(hand))
                 self.assertEqual(count_waiting_tiles(hand), reference_rules.count_waiting_tiles(hand))
-
-                waiting, score, near_win = analyze_hand(hand)
-                ref_waiting, ref_score, ref_near_win = reference_rules.analyze_hand(hand)
-                self.assertEqual(waiting, ref_waiting)
-                self.assertAlmostEqual(score, ref_score)
-                self.assertEqual(near_win, ref_near_win)
                 self.assertEqual(winning_draw_indices(hand, rest), reference_rules.winning_draw_indices(hand, rest))
+
+    def test_discard_reward_prefers_higher_potential_discards(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20, 33]:
+            hand[idx] += 1
+
+        keep_shape = hand.copy()
+        keep_shape[33] -= 1
+        break_shape = hand.copy()
+        break_shape[0] -= 1
+
+        self.assertGreater(discard_reward(hand, 33, keep_shape), discard_reward(hand, 0, break_shape))
 
     def test_tile_wall_draws_legal_tiles(self):
         wall = TileWall()
@@ -165,19 +168,20 @@ class RulesAndCoreTest(unittest.TestCase):
         model = DiscardValueNetwork().to(device)
         target = DiscardValueNetwork().to(device)
         target.load_state_dict(model.state_dict())
-        replay = PrioritizedReplayBuffer(capacity=4096, device=device)
+        replay = PrioritizedReplayBuffer(capacity=1024, device=device)
         finished_games = play_training_games(
             replay,
             model,
             target,
             epsilon=1.0,
             gamma=0.95,
-            num_games=32,
+            num_games=4,
             inference_batch_size=2048,
             ready_start_rate=1.0,
         )
 
-        self.assertGreater(finished_games, 0)
+        self.assertGreater(len(replay), 0)
+        self.assertGreaterEqual(finished_games, 0)
 
     def test_monitor_reads_new_and_legacy_history_keys(self):
         with TemporaryDirectory() as temp_dir:

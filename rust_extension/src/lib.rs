@@ -139,53 +139,6 @@ fn count_waiting_tiles_impl(mut hand: [i32; 34]) -> i32 {
     count
 }
 
-fn evaluate_hand_impl(hand: &[i32; 34]) -> f64 {
-    let mut score = 0.0;
-
-    score += hand.iter().filter(|&&count| count == 2).count() as f64 * 0.1;
-    score += hand.iter().filter(|&&count| count >= 3).count() as f64 * 0.3;
-
-    for start in [0_usize, 9, 18] {
-        for index in start..start + 7 {
-            if hand[index] > 0 && hand[index + 1] > 0 && hand[index + 2] > 0 {
-                score += 0.2;
-            }
-        }
-    }
-
-    for index in 0..34 {
-        if hand[index] == 2 {
-            score += 1.0;
-        }
-        if index <= 24 && index % 9 <= 6 {
-            if hand[index] > 0 && hand[index + 1] > 0 {
-                score += 0.05;
-            }
-            if hand[index] > 0 && hand[index + 2] > 0 {
-                score += 0.02;
-            }
-        }
-    }
-
-    score
-}
-
-fn is_near_win_impl(hand: &[i32; 34]) -> bool {
-    if hand.iter().filter(|&&count| count == 2).count() >= 5 {
-        return true;
-    }
-
-    let mut sequences = 0;
-    for index in 0..27 {
-        if index % 9 <= 6 && hand[index] > 0 && hand[index + 1] > 0 && hand[index + 2] > 0 {
-            sequences += 1;
-        }
-    }
-
-    let triplets = hand.iter().filter(|&&count| count >= 3).count();
-    sequences + triplets >= 3
-}
-
 #[pyfunction]
 fn check_win(tiles: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(is_winning_hand(read_counts(tiles)?))
@@ -197,29 +150,13 @@ fn count_waiting_tiles(hand: &Bound<'_, PyAny>) -> PyResult<i32> {
 }
 
 #[pyfunction]
-fn evaluate_hand(hand: &Bound<'_, PyAny>) -> PyResult<f64> {
-    Ok(evaluate_hand_impl(&read_counts(hand)?))
-}
-
-#[pyfunction]
-fn is_near_win(hand: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(is_near_win_impl(&read_counts(hand)?))
-}
-
-#[pyfunction]
-fn analyze_hand(hand: &Bound<'_, PyAny>) -> PyResult<(i32, f64, bool)> {
-    let counts = read_counts(hand)?;
-    Ok((
-        count_waiting_tiles_impl(counts),
-        evaluate_hand_impl(&counts),
-        is_near_win_impl(&counts),
-    ))
-}
-
-#[pyfunction]
 fn winning_draw_indices(hand: &Bound<'_, PyAny>, rest: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
-    let mut hand_counts = read_counts(hand)?;
+    let hand_counts = read_counts(hand)?;
     let rest_counts = read_counts(rest)?;
+    Ok(winning_draw_indices_impl(hand_counts, &rest_counts))
+}
+
+fn winning_draw_indices_impl(mut hand_counts: [i32; 34], rest_counts: &[i32; 34]) -> Vec<usize> {
     let mut winning_draws = Vec::with_capacity(34);
 
     for draw_index in 0..34 {
@@ -234,7 +171,71 @@ fn winning_draw_indices(hand: &Bound<'_, PyAny>, rest: &Bound<'_, PyAny>) -> PyR
         hand_counts[draw_index] -= 1;
     }
 
-    Ok(winning_draws)
+    winning_draws
+}
+
+fn useful_draw_indices(mut hand: [i32; 34], rest: &[i32; 34]) -> Vec<usize> {
+    let current_waits = count_waiting_tiles_impl(hand);
+    let mut useful_draws = Vec::with_capacity(34);
+
+    for draw_index in 0..34 {
+        if rest[draw_index] <= 0 {
+            continue;
+        }
+
+        hand[draw_index] += 1;
+        if is_winning_hand(hand) {
+            useful_draws.push(draw_index);
+        } else {
+            let mut best_waits_after_discard = 0;
+            for discard_index in 0..34 {
+                if hand[discard_index] > 0 {
+                    hand[discard_index] -= 1;
+                    let waits = count_waiting_tiles_impl(hand);
+                    hand[discard_index] += 1;
+                    best_waits_after_discard = best_waits_after_discard.max(waits);
+                }
+            }
+            if best_waits_after_discard > current_waits {
+                useful_draws.push(draw_index);
+            }
+        }
+        hand[draw_index] -= 1;
+    }
+
+    useful_draws
+}
+
+#[pyfunction]
+fn hand_potential(hand: &Bound<'_, PyAny>, rest: Option<&Bound<'_, PyAny>>) -> PyResult<(i32, i32, i32)> {
+    let hand_counts = read_counts(hand)?;
+    let rest_counts = match rest {
+        Some(values) => read_counts(values)?,
+        None => {
+            let mut counts = [4_i32; 34];
+            for index in 0..34 {
+                counts[index] = (counts[index] - hand_counts[index]).max(0);
+            }
+            counts
+        }
+    };
+
+    let waits = count_waiting_tiles_impl(hand_counts);
+    if waits > 0 {
+        let live_waits = winning_draw_indices_impl(hand_counts, &rest_counts);
+        let live_copies = live_waits
+            .iter()
+            .map(|&draw_index| rest_counts[draw_index].max(0))
+            .sum::<i32>();
+        return Ok((0, live_waits.len() as i32, live_copies));
+    }
+
+    let useful_draws = useful_draw_indices(hand_counts, &rest_counts);
+    let useful_copies = useful_draws
+        .iter()
+        .map(|&draw_index| rest_counts[draw_index].max(0))
+        .sum::<i32>();
+    Ok((1, useful_draws.len() as i32, useful_copies))
 }
 
 #[pyfunction]
@@ -294,10 +295,8 @@ fn card_to_index(card: &str) -> PyResult<i32> {
 fn _rules(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(check_win, module)?)?;
     module.add_function(wrap_pyfunction!(count_waiting_tiles, module)?)?;
-    module.add_function(wrap_pyfunction!(evaluate_hand, module)?)?;
-    module.add_function(wrap_pyfunction!(is_near_win, module)?)?;
-    module.add_function(wrap_pyfunction!(analyze_hand, module)?)?;
     module.add_function(wrap_pyfunction!(winning_draw_indices, module)?)?;
+    module.add_function(wrap_pyfunction!(hand_potential, module)?)?;
     module.add_function(wrap_pyfunction!(index_to_card, module)?)?;
     module.add_function(wrap_pyfunction!(card_to_index, module)?)?;
     Ok(())

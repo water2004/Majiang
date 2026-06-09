@@ -20,6 +20,7 @@ from mahjong_ai.rules import (
     check_win,
     count_waiting_tiles,
     discard_reward as rules_discard_reward,
+    discard_reward_candidates,
     hand_potential,
     index_to_card,
     winning_draw_indices,
@@ -116,6 +117,18 @@ class RulesAndCoreTest(unittest.TestCase):
             rules_discard_reward(hand, keep_shape),
             reference_rules.discard_reward(hand, keep_shape),
         )
+
+    def test_discard_reward_candidates_match_single_rewards(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 0, 1, 2, 3, 5, 6, 7, 18, 18, 19, 20, 31, 33]:
+            hand[idx] += 1
+
+        rewards = dict(discard_reward_candidates(hand))
+        self.assertEqual(set(rewards), set(np.flatnonzero(hand > 0)))
+        for discard_index, reward in rewards.items():
+            after = hand.copy()
+            after[discard_index] -= 1
+            self.assertAlmostEqual(reward, rules_discard_reward(hand, after))
 
     def test_tile_wall_draws_legal_tiles(self):
         wall = TileWall()

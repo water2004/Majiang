@@ -666,6 +666,31 @@ fn discard_reward_impl(cache: &mut EvalCache, before: [i32; 34], after: [i32; 34
 }
 
 #[pyfunction]
+fn discard_reward_candidates(hand_before: &Bound<'_, PyAny>) -> PyResult<Vec<(usize, f64)>> {
+    let mut hand_counts = read_counts(hand_before)?;
+    let mut cache = EvalCache::new();
+    let mut scores = Vec::with_capacity(14);
+    let mut best_score = f64::NEG_INFINITY;
+
+    for discard_index in 0..34 {
+        if hand_counts[discard_index] == 0 {
+            continue;
+        }
+
+        hand_counts[discard_index] -= 1;
+        let score = score_hand_potential(&mut cache, hand_counts);
+        hand_counts[discard_index] += 1;
+        best_score = best_score.max(score);
+        scores.push((discard_index, score));
+    }
+
+    Ok(scores
+        .into_iter()
+        .map(|(discard_index, score)| (discard_index, (score - best_score - 0.01).clamp(-8.0, 8.0)))
+        .collect())
+}
+
+#[pyfunction]
 fn index_to_card(index: i32) -> PyResult<String> {
     match index {
         0..=8 => Ok(format!("w{}", index + 1)),
@@ -725,6 +750,7 @@ fn _rules(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(winning_draw_indices, module)?)?;
     module.add_function(wrap_pyfunction!(hand_potential, module)?)?;
     module.add_function(wrap_pyfunction!(discard_reward, module)?)?;
+    module.add_function(wrap_pyfunction!(discard_reward_candidates, module)?)?;
     module.add_function(wrap_pyfunction!(index_to_card, module)?)?;
     module.add_function(wrap_pyfunction!(card_to_index, module)?)?;
     Ok(())

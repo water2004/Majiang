@@ -8,10 +8,11 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 
-from mahjong_ai.features import MAX_TARGET_VALUE, build_action_state, discard_reward
+from mahjong_ai.features import MAX_TARGET_VALUE, build_action_state
 from mahjong_ai.game import TileCounter, TileWall
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, PLOT_DIR, ensure_parent
+from mahjong_ai.rules import discard_reward_candidates
 
 
 def generate_dataset(data_size):
@@ -26,15 +27,9 @@ def generate_dataset(data_size):
             hand.add_card(wall.draw())
 
         discards = np.zeros(34, dtype=np.int32)
-        for action in hand.get_available_cards():
-            next_hand = hand.copy()
-            next_hand.remove_card(action)
-            states[cursor] = build_action_state(hand.data, discards, action)
-            rewards[cursor, 0] = np.clip(
-                discard_reward(hand.data, action, next_hand.data),
-                -MAX_TARGET_VALUE,
-                MAX_TARGET_VALUE,
-            )
+        for action_index, reward in discard_reward_candidates(hand.data):
+            states[cursor] = build_action_state(hand.data, discards, action_index)
+            rewards[cursor, 0] = np.clip(reward, -MAX_TARGET_VALUE, MAX_TARGET_VALUE)
             cursor += 1
             if cursor >= data_size:
                 break

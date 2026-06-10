@@ -101,10 +101,15 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
 
         hand_after = np.asarray(hand_after_discard, dtype=np.float32)
         discards = np.asarray(discard_counts, dtype=np.float32)
+        base_actions = available_action_indices(hand_after)
 
         winning_draws = set(winning_draw_indices(to_int_counts(hand_after), to_int_counts(rest)))
 
-        for draw_index in np.flatnonzero(rest > 0):
+        live_draws = np.flatnonzero(rest > 0)
+        insert_positions = np.searchsorted(base_actions, live_draws)
+
+        for draw_index, insert_at in zip(live_draws, insert_positions):
+            draw_index = int(draw_index)
             next_hand = hand_after.copy()
             next_hand[draw_index] += 1
             weight = float(rest[draw_index])
@@ -113,18 +118,29 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
                 future_values[transition_index] += weight * WIN_REWARD
                 continue
 
-            actions = available_action_indices(next_hand)
-            if len(actions) == 0:
-                continue
+            action_count = len(base_actions)
+            is_new_action = hand_after[draw_index] <= 0
+            if is_new_action:
+                action_count += 1
 
-            pending_state_specs.append((next_hand, discards, actions))
-            spans.append((transition_index, cursor, cursor + len(actions), weight))
-            cursor += len(actions)
+            pending_state_specs.append(
+                (next_hand, discards, base_actions, int(insert_at), draw_index, is_new_action)
+            )
+            spans.append((transition_index, cursor, cursor + action_count, weight))
+            cursor += action_count
 
     if pending_state_specs:
         batched_states = np.empty((cursor, 69), dtype=np.float32)
-        for (_, start, end, _), (next_hand, discards, actions) in zip(spans, pending_state_specs):
-            batched_states[start:end, 0] = actions.astype(np.float32, copy=False)
+        for (
+            (_, start, end, _),
+            (next_hand, discards, base_actions, insert_at, draw_index, is_new_action),
+        ) in zip(spans, pending_state_specs):
+            if is_new_action:
+                batched_states[start : start + insert_at, 0] = base_actions[:insert_at]
+                batched_states[start + insert_at, 0] = draw_index
+                batched_states[start + insert_at + 1 : end, 0] = base_actions[insert_at:]
+            else:
+                batched_states[start:end, 0] = base_actions
             batched_states[start:end, 1:35] = next_hand
             batched_states[start:end, 35:69] = discards
 

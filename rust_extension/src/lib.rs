@@ -11,6 +11,9 @@ const ORPHAN_INDICES: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32
 const SUIT_POWERS: [u32; 9] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625];
 const MAX_EVAL_CACHE_ENTRIES: usize = 200_000;
 const MAX_SCORE_CACHE_ENTRIES: usize = 100_000;
+const MAX_SUIT_BLOCK_CACHE_ENTRIES: usize = 16_384;
+const MAX_HONOR_BLOCK_CACHE_ENTRIES: usize = 4_096;
+const MAX_SUIT_MELD_CACHE_ENTRIES: usize = 16_384;
 const PARALLEL_REWARD_THRESHOLD: usize = 512;
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -135,6 +138,21 @@ impl ShapeCache {
             suit_meld_cache: HashMap::with_capacity(2048),
         }
     }
+
+    fn trim_for_reuse(&mut self) {
+        if self.suit_block_cache.len() > MAX_SUIT_BLOCK_CACHE_ENTRIES {
+            self.suit_block_cache.clear();
+            self.suit_block_cache.shrink_to(2048);
+        }
+        if self.honor_block_cache.len() > MAX_HONOR_BLOCK_CACHE_ENTRIES {
+            self.honor_block_cache.clear();
+            self.honor_block_cache.shrink_to(512);
+        }
+        if self.suit_meld_cache.len() > MAX_SUIT_MELD_CACHE_ENTRIES {
+            self.suit_meld_cache.clear();
+            self.suit_meld_cache.shrink_to(2048);
+        }
+    }
 }
 
 impl SplitMix64 {
@@ -250,9 +268,9 @@ impl EvalCache {
     fn tiles_can_form_melds(&mut self, tiles: &[i32; 34]) -> bool {
         for suit_start in [0, 9, 18] {
             let can_form = SHAPE_CACHE.with(|cache| {
-                cache
-                    .borrow_mut()
-                    .suit_key_can_form_melds(suit_key(tiles, suit_start))
+                let mut cache = cache.borrow_mut();
+                cache.trim_for_reuse();
+                cache.suit_key_can_form_melds(suit_key(tiles, suit_start))
             });
             if !can_form {
                 return false;
@@ -265,6 +283,7 @@ impl EvalCache {
     fn standard_shanten(&mut self, tiles: [i32; 34]) -> i32 {
         SHAPE_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
+            cache.trim_for_reuse();
             let suits = [
                 cache.suit_blocks(suit_key(&tiles, 0)),
                 cache.suit_blocks(suit_key(&tiles, 9)),

@@ -66,7 +66,8 @@ def predict_state_values(model, states, device, batch_size=8192):
         return np.empty(0, dtype=np.float32)
 
     model_was_training = model.training
-    model.eval()
+    if model_was_training:
+        model.eval()
     values = np.empty(len(states), dtype=np.float32)
     for start in range(0, len(states), batch_size):
         end = min(start + batch_size, len(states))

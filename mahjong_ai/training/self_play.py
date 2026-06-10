@@ -109,15 +109,16 @@ def play_training_games(
     """Run several self-play games in lockstep and batch neural-network calls."""
     games = [make_training_game(model, ready_start_rate=ready_start_rate) for _ in range(num_games)]
     finished_games = 0
+    experience_states = []
+    experience_targets = []
+    experience_errors = []
+    transitions = []
 
     while True:
         active_games = [game for game in games if not game.done]
         if not active_games:
             break
 
-        experience_states = []
-        experience_targets = []
-        experience_errors = []
         decisions = []
         exploit_state_batches = []
         cursor = 0
@@ -181,7 +182,6 @@ def play_training_games(
                     local_values = values[start:end]
                     decision.chosen_action = int(decision.action_indices[int(np.argmax(local_values))])
 
-        transitions = []
         for decision in decisions:
             was_done = decision.game.done
             transition = _apply_discard_and_claims(decision)
@@ -190,49 +190,49 @@ def play_training_games(
             if transition is not None:
                 transitions.append(transition)
 
-        if transitions:
-            rewards = discard_rewards_for_actions(
-                [transition.hand_before for transition in transitions],
-                [transition.action_index for transition in transitions],
-            )
+    if transitions:
+        rewards = discard_rewards_for_actions(
+            [transition.hand_before for transition in transitions],
+            [transition.action_index for transition in transitions],
+        )
 
-            non_terminal_transitions = [
-                transition for transition in transitions if not transition.terminal_loss
-            ]
-            future_values = expected_future_values(
-                target_net,
-                [
-                    (transition.hand_after, transition.next_discards, transition.rest_counts)
-                    for transition in non_terminal_transitions
-                ],
-                device,
-                inference_batch_size=inference_batch_size,
-            )
-            future_by_transition = dict(zip(map(id, non_terminal_transitions), future_values))
+        non_terminal_transitions = [
+            transition for transition in transitions if not transition.terminal_loss
+        ]
+        future_values = expected_future_values(
+            target_net,
+            [
+                (transition.hand_after, transition.next_discards, transition.rest_counts)
+                for transition in non_terminal_transitions
+            ],
+            device,
+            inference_batch_size=inference_batch_size,
+        )
+        future_by_transition = dict(zip(map(id, non_terminal_transitions), future_values))
 
-            for transition, reward in zip(transitions, rewards):
-                if transition.terminal_loss:
-                    target_value = float(reward) + LOSE_PENALTY
-                    if transition.winner_last_decision is not None:
-                        _append_terminal_reward(
-                            transition.winner_last_decision,
-                            experience_states,
-                            experience_targets,
-                            experience_errors,
-                        )
-                else:
-                    target_value = float(reward) + gamma * float(future_by_transition[id(transition)])
+        for transition, reward in zip(transitions, rewards):
+            if transition.terminal_loss:
+                target_value = float(reward) + LOSE_PENALTY
+                if transition.winner_last_decision is not None:
+                    _append_terminal_reward(
+                        transition.winner_last_decision,
+                        experience_states,
+                        experience_targets,
+                        experience_errors,
+                    )
+            else:
+                target_value = float(reward) + gamma * float(future_by_transition[id(transition)])
 
-                experience_states.append(transition.state)
-                experience_targets.append(target_value)
-                experience_errors.append(abs(target_value))
+            experience_states.append(transition.state)
+            experience_targets.append(target_value)
+            experience_errors.append(abs(target_value))
 
-        if experience_states:
-            replay_buffer.add_many(
-                np.stack(experience_states),
-                np.asarray(experience_targets, dtype=np.float32),
-                np.asarray(experience_errors, dtype=np.float32),
-            )
+    if experience_states:
+        replay_buffer.add_many(
+            np.stack(experience_states),
+            np.asarray(experience_targets, dtype=np.float32),
+            np.asarray(experience_errors, dtype=np.float32),
+        )
 
     return finished_games
 

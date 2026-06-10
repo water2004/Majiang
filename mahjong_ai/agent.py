@@ -18,7 +18,8 @@ class MahjongAgent:
 
     def update_model(self, model):
         self.model = model
-        self.model.eval()
+        if self.model.training:
+            self.model.eval()
 
     def draw_tile(self, card):
         self.hand.add_card(card)

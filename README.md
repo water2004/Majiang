@@ -114,6 +114,12 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 
 训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
 
+只想测 self-play 采样吞吐、不保存任何模型或训练状态时，可以跑：
+
+```powershell
+.\benchmark_self_play.ps1 -Games 64 -ParallelGames 16 -RuleThreads 8
+```
+
 训练会同时保存普通模型权重和完整训练状态。普通权重如 `self_play_model.pth` 仍用于评估和 GUI；完整训练状态默认保存为同目录的 `self_play_model.resume.pth`，里面包含模型、target net、optimizer、scheduler、replay buffer、历史曲线和随机数状态。中断后继续自博弈：
 
 ```powershell

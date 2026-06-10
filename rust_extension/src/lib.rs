@@ -46,6 +46,14 @@ thread_local! {
     static EVAL_CACHE: RefCell<EvalCache> = RefCell::new(EvalCache::new());
 }
 
+fn packed_counts_key(counts: &[i32; 34]) -> u128 {
+    let mut key = 0_u128;
+    for (index, &count) in counts.iter().enumerate() {
+        key |= (count as u128) << (index * 3);
+    }
+    key
+}
+
 fn read_counts(values: &Bound<'_, PyAny>) -> PyResult<[i32; 34]> {
     let sequence: Vec<i32> = values.extract()?;
     if sequence.len() < 34 {
@@ -77,10 +85,10 @@ fn read_flat_count_rows(values: &Bound<'_, PyAny>) -> PyResult<Vec<[i32; 34]>> {
 }
 
 struct EvalCache {
-    win_cache: HashMap<[i32; 34], bool>,
-    wait_cache: HashMap<[i32; 34], i32>,
-    shanten_cache: HashMap<[i32; 34], i32>,
-    score_cache: HashMap<[i32; 34], f64>,
+    win_cache: HashMap<u128, bool>,
+    wait_cache: HashMap<u128, i32>,
+    shanten_cache: HashMap<u128, i32>,
+    score_cache: HashMap<u128, f64>,
 }
 
 struct ShapeCache {
@@ -153,18 +161,20 @@ impl EvalCache {
             return false;
         }
 
-        if let Some(&result) = self.win_cache.get(&tiles) {
+        let key = packed_counts_key(&tiles);
+        if let Some(&result) = self.win_cache.get(&key) {
             return result;
         }
 
         let result =
             is_seven_pairs(&tiles) || is_thirteen_orphans(&tiles) || self.is_standard_win(tiles);
-        self.win_cache.insert(tiles, result);
+        self.win_cache.insert(key, result);
         result
     }
 
     fn hand_shanten(&mut self, tiles: [i32; 34]) -> i32 {
-        if let Some(&result) = self.shanten_cache.get(&tiles) {
+        let key = packed_counts_key(&tiles);
+        if let Some(&result) = self.shanten_cache.get(&key) {
             return result;
         }
 
@@ -172,12 +182,13 @@ impl EvalCache {
             .standard_shanten(tiles)
             .min(seven_pairs_shanten(&tiles))
             .min(thirteen_orphans_shanten(&tiles));
-        self.shanten_cache.insert(tiles, result);
+        self.shanten_cache.insert(key, result);
         result
     }
 
     fn count_waiting_tiles(&mut self, mut hand: [i32; 34]) -> i32 {
-        if let Some(&result) = self.wait_cache.get(&hand) {
+        let key = packed_counts_key(&hand);
+        if let Some(&result) = self.wait_cache.get(&key) {
             return result;
         }
 
@@ -194,7 +205,7 @@ impl EvalCache {
                     hand[draw_index] -= 1;
                 }
             }
-            self.wait_cache.insert(hand, count);
+            self.wait_cache.insert(key, count);
             return count;
         }
 
@@ -216,7 +227,7 @@ impl EvalCache {
             hand[discard_index] += 1;
         }
 
-        self.wait_cache.insert(hand, count);
+        self.wait_cache.insert(key, count);
         count
     }
 
@@ -708,13 +719,14 @@ fn potential_score(potential: (i32, i32, i32)) -> f64 {
 }
 
 fn score_hand_potential(cache: &mut EvalCache, hand_counts: [i32; 34]) -> f64 {
-    if let Some(&score) = cache.score_cache.get(&hand_counts) {
+    let key = packed_counts_key(&hand_counts);
+    if let Some(&score) = cache.score_cache.get(&key) {
         return score;
     }
 
     let rest = default_rest_after_hand(&hand_counts);
     let score = potential_score(hand_potential_impl(cache, hand_counts, &rest));
-    cache.score_cache.insert(hand_counts, score);
+    cache.score_cache.insert(key, score);
     score
 }
 

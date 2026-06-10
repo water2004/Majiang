@@ -99,6 +99,13 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 .\.venv\Scripts\python.exe -m mahjong_ai.training.self_play --parallel-games 8 --inference-batch-size 4096
 ```
 
+Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单线程以复用热缓存、避免线程调度开销。默认线程数由 Rayon 自动选择；想限制 CPU 占用时可以传：
+
+```powershell
+.\train_self_play.ps1 -RuleThreads 4
+.\train_supervised.ps1 -RuleThreads 4
+```
+
 默认自博弈还会用 `--ready-start-rate 0.35` 做少量听牌开局 curriculum。纯随机完整局在当前简化规则下胡牌极稀疏，`finished_rate` 很容易长期为 0；这个 curriculum 能让训练早期稳定看到终局奖励。想观察纯随机完整局时可以显式关闭：
 
 ```powershell

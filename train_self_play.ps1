@@ -10,11 +10,16 @@ param(
     [string] $OutputCheckpoint = "artifacts\checkpoints\self_play_model.pth",
     [string] $TrainingCheckpoint = "",
     [string] $ResumeFrom = "",
+    [int] $RuleThreads = 0,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]] $ExtraArgs = @()
 )
 
 . "$PSScriptRoot\scripts\common.ps1"
+
+if ($RuleThreads -gt 0) {
+    $env:RAYON_NUM_THREADS = [string] $RuleThreads
+}
 
 $scriptArgs = @(
     "-m", "mahjong_ai.training.self_play",

@@ -5,11 +5,13 @@ use std::sync::Arc;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
+use rayon::prelude::*;
 
 const ORPHAN_INDICES: [usize; 13] = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
 const SUIT_POWERS: [u32; 9] = [1, 5, 25, 125, 625, 3125, 15625, 78125, 390625];
 const MAX_EVAL_CACHE_ENTRIES: usize = 200_000;
 const MAX_SCORE_CACHE_ENTRIES: usize = 100_000;
+const PARALLEL_REWARD_THRESHOLD: usize = 512;
 
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct BlockState {
@@ -736,11 +738,11 @@ fn hand_potential(
 #[pyfunction]
 fn discard_reward_for_action(hand_before: &Bound<'_, PyAny>, action_index: usize) -> PyResult<f64> {
     let hand_counts = read_counts(hand_before)?;
-    EVAL_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.trim_for_reuse();
-        discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
-    })
+    validate_discard_action(&hand_counts, action_index)?;
+    Ok(discard_reward_for_action_with_thread_cache(
+        hand_counts,
+        action_index,
+    ))
 }
 
 #[pyfunction]
@@ -756,16 +758,51 @@ fn discard_rewards_for_actions(
         ));
     }
 
+    for (row_index, (hand_counts, &action_index)) in hands.iter().zip(actions.iter()).enumerate() {
+        validate_discard_action(hand_counts, action_index).map_err(|_| {
+            PyValueError::new_err(format!(
+                "action index is not available in hand at row {row_index}"
+            ))
+        })?;
+    }
+
+    if hands.len() >= PARALLEL_REWARD_THRESHOLD {
+        Ok(hands
+            .into_par_iter()
+            .zip(actions.into_par_iter())
+            .map(|(hand_counts, action_index)| {
+                discard_reward_for_action_with_thread_cache(hand_counts, action_index)
+            })
+            .collect())
+    } else {
+        EVAL_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.trim_for_reuse();
+            Ok(hands
+                .into_iter()
+                .zip(actions)
+                .map(|(hand_counts, action_index)| {
+                    discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
+                })
+                .collect())
+        })
+    }
+}
+
+fn validate_discard_action(hand_counts: &[i32; 34], action_index: usize) -> PyResult<()> {
+    if action_index >= 34 || hand_counts[action_index] <= 0 {
+        return Err(PyValueError::new_err(
+            "action index is not available in hand",
+        ));
+    }
+    Ok(())
+}
+
+fn discard_reward_for_action_with_thread_cache(hand_counts: [i32; 34], action_index: usize) -> f64 {
     EVAL_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.trim_for_reuse();
-        hands
-            .into_iter()
-            .zip(actions)
-            .map(|(hand_counts, action_index)| {
-                discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
-            })
-            .collect()
+        discard_reward_for_action_impl(&mut cache, hand_counts, action_index)
     })
 }
 
@@ -773,13 +810,7 @@ fn discard_reward_for_action_impl(
     cache: &mut EvalCache,
     mut hand_counts: [i32; 34],
     action_index: usize,
-) -> PyResult<f64> {
-    if action_index >= 34 || hand_counts[action_index] <= 0 {
-        return Err(PyValueError::new_err(
-            "action index is not available in hand",
-        ));
-    }
-
+) -> f64 {
     let mut best_score = f64::NEG_INFINITY;
     let mut chosen_score = f64::NEG_INFINITY;
 
@@ -797,24 +828,31 @@ fn discard_reward_for_action_impl(
         }
     }
 
-    Ok((chosen_score - best_score - 0.01).clamp(-8.0, 8.0))
+    (chosen_score - best_score - 0.01).clamp(-8.0, 8.0)
 }
 
 #[pyfunction]
 fn discard_reward_candidates(hand_before: &Bound<'_, PyAny>) -> PyResult<Vec<(usize, f64)>> {
-    Ok(discard_reward_candidates_impl(read_counts(hand_before)?))
+    let hand_counts = read_counts(hand_before)?;
+    EVAL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.trim_for_reuse();
+        Ok(discard_reward_candidates_impl(&mut cache, hand_counts))
+    })
 }
 
 #[pyfunction]
 fn generate_supervised_dataset(data_size: usize, seed: u64) -> PyResult<(Vec<f32>, Vec<f32>)> {
     let mut rng = SplitMix64::new(seed);
+    let mut cache = EvalCache::new();
     let mut states = vec![0.0_f32; data_size * 69];
     let mut rewards = vec![0.0_f32; data_size];
     let mut cursor = 0;
 
     while cursor < data_size {
+        cache.trim_for_reuse();
         let hand_counts = sample_hand_counts(&mut rng, 14);
-        let candidates = discard_reward_candidates_impl(hand_counts);
+        let candidates = discard_reward_candidates_impl(&mut cache, hand_counts);
 
         for (action_index, reward) in candidates {
             if cursor >= data_size {
@@ -834,8 +872,10 @@ fn generate_supervised_dataset(data_size: usize, seed: u64) -> PyResult<(Vec<f32
     Ok((states, rewards))
 }
 
-fn discard_reward_candidates_impl(mut hand_counts: [i32; 34]) -> Vec<(usize, f64)> {
-    let mut cache = EvalCache::new();
+fn discard_reward_candidates_impl(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+) -> Vec<(usize, f64)> {
     let mut scores = Vec::with_capacity(14);
     let mut best_score = f64::NEG_INFINITY;
 
@@ -845,7 +885,7 @@ fn discard_reward_candidates_impl(mut hand_counts: [i32; 34]) -> Vec<(usize, f64
         }
 
         hand_counts[discard_index] -= 1;
-        let score = score_hand_potential(&mut cache, hand_counts);
+        let score = score_hand_potential(cache, hand_counts);
         hand_counts[discard_index] += 1;
         best_score = best_score.max(score);
         scores.push((discard_index, score));

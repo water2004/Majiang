@@ -9,11 +9,16 @@ param(
     [string] $ResumeFrom = "",
     [string] $PlotPath = "artifacts\plots\supervised_loss.png",
     [switch] $RegenerateDataEachEpoch,
+    [int] $RuleThreads = 0,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]] $ExtraArgs = @()
 )
 
 . "$PSScriptRoot\scripts\common.ps1"
+
+if ($RuleThreads -gt 0) {
+    $env:RAYON_NUM_THREADS = [string] $RuleThreads
+}
 
 $scriptArgs = @(
     "-m", "mahjong_ai.training.supervised",

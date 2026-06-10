@@ -150,8 +150,27 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
             device,
             batch_size=inference_batch_size,
         )
-        for transition_index, start, end, weight in spans:
-            future_values[transition_index] += weight * float(values[start:end].max())
+        span_transition_indices = np.fromiter(
+            (transition_index for transition_index, _, _, _ in spans),
+            dtype=np.int64,
+            count=len(spans),
+        )
+        span_starts = np.fromiter(
+            (start for _, start, _, _ in spans),
+            dtype=np.int64,
+            count=len(spans),
+        )
+        span_weights = np.fromiter(
+            (weight for _, _, _, weight in spans),
+            dtype=np.float32,
+            count=len(spans),
+        )
+        max_values = np.maximum.reduceat(values, span_starts)
+        np.add.at(
+            future_values,
+            span_transition_indices,
+            span_weights * max_values,
+        )
 
     non_empty = total_tiles > 0
     future_values[non_empty] = future_values[non_empty] / total_tiles[non_empty]

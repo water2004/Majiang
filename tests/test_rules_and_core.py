@@ -204,6 +204,23 @@ class RulesAndCoreTest(unittest.TestCase):
         self.assertEqual(replay.pos, 0)
         self.assertTrue(torch.allclose(replay.inputs[:, 0].sort().values, torch.tensor([2.0, 3.0, 4.0])))
 
+    def test_replay_buffer_state_round_trips(self):
+        replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
+        inputs = np.zeros((4, 69), dtype=np.float32)
+        inputs[:, 0] = np.arange(4, dtype=np.float32)
+        targets = np.arange(4, dtype=np.float32) * 0.5
+        replay.add_many(inputs, targets, errors=targets + 1)
+
+        restored = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
+        restored.load_state_dict(replay.state_dict())
+
+        self.assertEqual(len(restored), len(replay))
+        self.assertEqual(restored.pos, replay.pos)
+        self.assertAlmostEqual(restored.max_priority, replay.max_priority)
+        self.assertTrue(torch.allclose(restored.inputs[: len(replay)], replay.inputs[: len(replay)]))
+        self.assertTrue(torch.allclose(restored.targets[: len(replay)], replay.targets[: len(replay)]))
+        self.assertTrue(torch.allclose(restored.priorities[: len(replay)], replay.priorities[: len(replay)]))
+
     def test_parallel_self_play_writes_replay_entries(self):
         model = DiscardValueNetwork().to(device)
         target = DiscardValueNetwork().to(device)

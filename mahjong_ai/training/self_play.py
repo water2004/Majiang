@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 from mahjong_ai.agent import MahjongAgent
+from mahjong_ai.checkpoints import load_training_state, save_training_state, training_state_path
 from mahjong_ai.features import (
     LOSE_PENALTY,
     WIN_REWARD,
@@ -345,6 +346,61 @@ def load_compatible_state(model, path):
         return False
 
 
+def _restore_rng_state(state):
+    rng_state = state.get("rng_state")
+    if not rng_state:
+        return
+    random.setstate(rng_state["python"])
+    np.random.set_state(rng_state["numpy"])
+    torch.set_rng_state(rng_state["torch_cpu"].cpu())
+    if torch.cuda.is_available() and rng_state.get("torch_cuda"):
+        torch.cuda.set_rng_state_all([state.cpu() for state in rng_state["torch_cuda"]])
+
+
+def _current_rng_state():
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch_cpu": torch.get_rng_state(),
+        "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
+
+
+def _save_self_play_training_state(
+    path,
+    args,
+    next_epoch,
+    model,
+    target_net,
+    optimizer,
+    scheduler,
+    replay_buffer,
+    loss_history,
+    finished_rate_history,
+    games_per_second_history,
+    best_loss,
+):
+    save_training_state(
+        path,
+        {
+            "kind": "self_play_training_state",
+            "version": 1,
+            "args": vars(args),
+            "next_epoch": next_epoch,
+            "model": model.state_dict(),
+            "target_net": target_net.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "replay_buffer": replay_buffer.state_dict(),
+            "loss_history": loss_history,
+            "finished_rate_history": finished_rate_history,
+            "games_per_second_history": games_per_second_history,
+            "best_loss": best_loss,
+            "rng_state": _current_rng_state(),
+        },
+    )
+
+
 def build_arg_parser():
     parser = argparse.ArgumentParser(description="Self-play DQN training for Mahjong discard model.")
     parser.add_argument("--epochs", type=int, default=2000)
@@ -365,6 +421,8 @@ def build_arg_parser():
     parser.add_argument("--epsilon-decay", type=float, default=600)
     parser.add_argument("--base-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model.pth"))
     parser.add_argument("--output-checkpoint", type=str, default=str(CHECKPOINT_DIR / "self_play_model.pth"))
+    parser.add_argument("--training-checkpoint", type=str, default=None)
+    parser.add_argument("--resume-from", type=str, default=None)
     parser.add_argument("--plot-path", type=str, default=str(PLOT_DIR / "self_play_progress.png"))
     parser.add_argument("--history-path", type=str, default=str(LOG_DIR / "self_play_history.npy"))
     parser.add_argument("--plot-every", type=int, default=10)
@@ -379,13 +437,15 @@ def main(argv=None):
     torch.manual_seed(args.seed)
     torch.backends.cudnn.benchmark = True
 
+    output_checkpoint = ensure_parent(args.output_checkpoint)
+    training_checkpoint = ensure_parent(
+        args.training_checkpoint or training_state_path(output_checkpoint)
+    )
+    plot_path = ensure_parent(args.plot_path)
+    history_path = ensure_parent(args.history_path)
+
     model = DiscardValueNetwork().to(device)
     target_net = DiscardValueNetwork().to(device)
-    if load_compatible_state(model, args.base_checkpoint):
-        print(f"Loaded base checkpoint: {args.base_checkpoint}")
-    target_net.load_state_dict(model.state_dict())
-    target_net.eval()
-
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer,
@@ -393,15 +453,43 @@ def main(argv=None):
         eta_min=args.lr * 0.05,
     )
     replay_buffer = PrioritizedReplayBuffer(capacity=args.capacity, device=device)
-    output_checkpoint = ensure_parent(args.output_checkpoint)
-    plot_path = ensure_parent(args.plot_path)
-    history_path = ensure_parent(args.history_path)
-
     loss_history = []
     finished_rate_history = []
     games_per_second_history = []
     best_loss = float("inf")
-    progress = tqdm(range(args.epochs))
+    start_epoch = 0
+
+    if args.resume_from:
+        state = load_training_state(args.resume_from, map_location=device)
+        if state.get("kind") != "self_play_training_state":
+            raise ValueError(f"not a self-play training checkpoint: {args.resume_from}")
+
+        saved_args = state.get("args", {})
+        saved_capacity = saved_args.get("capacity")
+        if saved_capacity is not None and int(saved_capacity) != int(args.capacity):
+            raise ValueError(
+                f"resume checkpoint capacity is {saved_capacity}, but current capacity is {args.capacity}"
+            )
+
+        model.load_state_dict(state["model"])
+        target_net.load_state_dict(state["target_net"])
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        replay_buffer.load_state_dict(state["replay_buffer"])
+        loss_history = list(state.get("loss_history", []))
+        finished_rate_history = list(state.get("finished_rate_history", []))
+        games_per_second_history = list(state.get("games_per_second_history", []))
+        best_loss = float(state.get("best_loss", best_loss))
+        start_epoch = int(state.get("next_epoch", len(loss_history)))
+        _restore_rng_state(state)
+        print(f"Resumed self-play training from {args.resume_from} at epoch {start_epoch}")
+    else:
+        if load_compatible_state(model, args.base_checkpoint):
+            print(f"Loaded base checkpoint: {args.base_checkpoint}")
+        target_net.load_state_dict(model.state_dict())
+
+    target_net.eval()
+    progress = tqdm(range(start_epoch, args.epochs))
 
     for epoch in progress:
         epoch_started = time.perf_counter()
@@ -472,6 +560,21 @@ def main(argv=None):
                 history_path,
             )
 
+        _save_self_play_training_state(
+            training_checkpoint,
+            args,
+            epoch + 1,
+            model,
+            target_net,
+            optimizer,
+            scheduler,
+            replay_buffer,
+            loss_history,
+            finished_rate_history,
+            games_per_second_history,
+            best_loss,
+        )
+
         loss_text = "warmup" if np.isnan(avg_loss) else f"{avg_loss:.4f}"
         progress.set_description(
             f"finish: {finished_rate:.1f}%, draw: {draw_rate:.1f}%, "
@@ -480,6 +583,20 @@ def main(argv=None):
         )
 
     torch.save(model.state_dict(), output_checkpoint)
+    _save_self_play_training_state(
+        training_checkpoint,
+        args,
+        args.epochs,
+        model,
+        target_net,
+        optimizer,
+        scheduler,
+        replay_buffer,
+        loss_history,
+        finished_rate_history,
+        games_per_second_history,
+        best_loss,
+    )
     _save_training_outputs(
         loss_history,
         finished_rate_history,
@@ -488,6 +605,7 @@ def main(argv=None):
         history_path,
     )
     print(f"Saved checkpoint: {output_checkpoint}")
+    print(f"Saved training checkpoint: {training_checkpoint}")
 
 
 def _save_training_outputs(

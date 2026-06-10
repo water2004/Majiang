@@ -92,5 +92,42 @@ class PrioritizedReplayBuffer:
         self.priorities[indices] = priorities
         self.max_priority = max(self.max_priority, float(priorities.max().item()))
 
+    def state_dict(self):
+        return {
+            "capacity": self.capacity,
+            "alpha": self.alpha,
+            "beta": self.beta,
+            "size": self.size,
+            "pos": self.pos,
+            "max_priority": self.max_priority,
+            "inputs": self.inputs[: self.size].detach().cpu(),
+            "targets": self.targets[: self.size].detach().cpu(),
+            "priorities": self.priorities[: self.size].detach().cpu(),
+        }
+
+    def load_state_dict(self, state):
+        if int(state["capacity"]) != self.capacity:
+            raise ValueError(
+                f"replay capacity mismatch: checkpoint has {state['capacity']}, current run has {self.capacity}"
+            )
+
+        size = int(state["size"])
+        if size > self.capacity:
+            raise ValueError("replay checkpoint size exceeds current capacity")
+
+        self.alpha = float(state.get("alpha", self.alpha))
+        self.beta = float(state.get("beta", self.beta))
+        self.size = size
+        self.pos = int(state["pos"]) % self.capacity
+        self.max_priority = float(state.get("max_priority", 1.0))
+        self.inputs.zero_()
+        self.targets.zero_()
+        self.priorities.zero_()
+
+        if size > 0:
+            self.inputs[:size] = state["inputs"].to(device=self.device, dtype=torch.float32)
+            self.targets[:size] = state["targets"].to(device=self.device, dtype=torch.float32)
+            self.priorities[:size] = state["priorities"].to(device=self.device, dtype=torch.float32)
+
     def __len__(self):
         return self.size

@@ -107,6 +107,18 @@ maturin develop --release --manifest-path rust_extension\Cargo.toml --skip-insta
 
 训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
 
+训练会同时保存普通模型权重和完整训练状态。普通权重如 `self_play_model.pth` 仍用于评估和 GUI；完整训练状态默认保存为同目录的 `self_play_model.resume.pth`，里面包含模型、target net、optimizer、scheduler、replay buffer、历史曲线和随机数状态。中断后继续自博弈：
+
+```powershell
+.\train_self_play.ps1 -Epochs 2000 -ResumeFrom artifacts\checkpoints\self_play_model.resume.pth
+```
+
+`-Epochs` 表示目标总 epoch 数，不是“再跑多少轮”。例如 checkpoint 已跑到 300，传 `-Epochs 2000` 会继续跑 301 到 2000；想加训就把目标调大。监督训练也支持同样的完整状态恢复：
+
+```powershell
+.\train_supervised.ps1 -Epochs 500 -ResumeFrom artifacts\checkpoints\base_model_final.resume.pth
+```
+
 中间奖励使用 Rust 规则势函数塑形：`hand_potential` 会计算标准型、七对子、十三幺里的最小向听数，并统计能降低向听数的 live ukeire 类型数和剩余张数；听牌时统计真实胡牌张。弃牌奖励比较当前手牌所有合法弃牌里的最佳势函数分数和实际弃牌后的势函数分数，终局胜负奖励仍然是主信号。训练代码不再使用手写 pattern/near-win 启发式分数。
 
 评估候选模型：

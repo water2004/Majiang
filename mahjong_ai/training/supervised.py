@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 
+from mahjong_ai.checkpoints import load_training_state, save_training_state, training_state_path
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, PLOT_DIR, ensure_parent
 from mahjong_ai.rules import generate_supervised_dataset
@@ -33,8 +34,66 @@ def build_arg_parser():
     parser.add_argument("--regenerate-data-each-epoch", action="store_true")
     parser.add_argument("--best-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model.pth"))
     parser.add_argument("--final-checkpoint", type=str, default=str(CHECKPOINT_DIR / "base_model_final.pth"))
+    parser.add_argument("--training-checkpoint", type=str, default=None)
+    parser.add_argument("--resume-from", type=str, default=None)
     parser.add_argument("--plot-path", type=str, default=str(PLOT_DIR / "supervised_loss.png"))
     return parser
+
+
+def _restore_rng_state(state):
+    rng_state = state.get("rng_state")
+    if not rng_state:
+        return
+    random.setstate(rng_state["python"])
+    np.random.set_state(rng_state["numpy"])
+    torch.set_rng_state(rng_state["torch_cpu"].cpu())
+    if torch.cuda.is_available() and rng_state.get("torch_cuda"):
+        torch.cuda.set_rng_state_all([state.cpu() for state in rng_state["torch_cuda"]])
+
+
+def _current_rng_state():
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch_cpu": torch.get_rng_state(),
+        "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
+
+
+def _save_supervised_training_state(
+    path,
+    args,
+    next_epoch,
+    model,
+    optimizer,
+    scheduler,
+    loss_history,
+    best_loss,
+):
+    save_training_state(
+        path,
+        {
+            "kind": "supervised_training_state",
+            "version": 1,
+            "args": vars(args),
+            "next_epoch": next_epoch,
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "loss_history": loss_history,
+            "best_loss": best_loss,
+            "rng_state": _current_rng_state(),
+        },
+    )
+
+
+def _load_scheduler_state_for_target_epochs(scheduler, state):
+    scheduler_state = dict(state["scheduler"])
+    current_state = scheduler.state_dict()
+    if scheduler_state.get("total_steps") != current_state.get("total_steps"):
+        scheduler_state["total_steps"] = current_state["total_steps"]
+        scheduler_state["_schedule_phases"] = current_state["_schedule_phases"]
+    scheduler.load_state_dict(scheduler_state)
 
 
 def main(argv=None):
@@ -43,6 +102,13 @@ def main(argv=None):
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
     torch.backends.cudnn.benchmark = True
+
+    best_checkpoint = ensure_parent(args.best_checkpoint)
+    final_checkpoint = ensure_parent(args.final_checkpoint)
+    training_checkpoint = ensure_parent(
+        args.training_checkpoint or training_state_path(final_checkpoint)
+    )
+    plot_path = ensure_parent(args.plot_path)
 
     model = DiscardValueNetwork().to(device)
     optimizer = torch.optim.AdamW(
@@ -62,13 +128,26 @@ def main(argv=None):
         final_div_factor=100,
     )
 
-    best_checkpoint = ensure_parent(args.best_checkpoint)
-    final_checkpoint = ensure_parent(args.final_checkpoint)
-    plot_path = ensure_parent(args.plot_path)
     loss_history = []
     best_loss = float("inf")
-    progress = tqdm(range(args.epochs))
+    start_epoch = 0
     cached_dataset = None
+
+    if args.resume_from:
+        state = load_training_state(args.resume_from, map_location=device)
+        if state.get("kind") != "supervised_training_state":
+            raise ValueError(f"not a supervised training checkpoint: {args.resume_from}")
+
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        _load_scheduler_state_for_target_epochs(scheduler, state)
+        loss_history = list(state.get("loss_history", []))
+        best_loss = float(state.get("best_loss", best_loss))
+        start_epoch = int(state.get("next_epoch", len(loss_history)))
+        _restore_rng_state(state)
+        print(f"Resumed supervised training from {args.resume_from} at epoch {start_epoch}")
+
+    progress = tqdm(range(start_epoch, args.epochs))
     if not args.regenerate_data_each_epoch:
         cached_dataset = generate_dataset(args.data_size, args.seed)
 
@@ -103,15 +182,37 @@ def main(argv=None):
             best_loss = avg_loss
             torch.save(model.state_dict(), best_checkpoint)
 
+        _save_supervised_training_state(
+            training_checkpoint,
+            args,
+            epoch + 1,
+            model,
+            optimizer,
+            scheduler,
+            loss_history,
+            best_loss,
+        )
+
         progress.set_description(
             f"epoch: {epoch}, loss: {avg_loss:.5f}, lr: {optimizer.param_groups[0]['lr']:.2e}"
         )
 
     torch.save(model.state_dict(), final_checkpoint)
+    _save_supervised_training_state(
+        training_checkpoint,
+        args,
+        args.epochs,
+        model,
+        optimizer,
+        scheduler,
+        loss_history,
+        best_loss,
+    )
     _save_loss_plot(loss_history, plot_path)
     print(f"Training finished. Best loss: {best_loss:.4f}")
     print(f"Best checkpoint: {best_checkpoint}")
     print(f"Final checkpoint: {final_checkpoint}")
+    print(f"Training checkpoint: {training_checkpoint}")
 
 
 def _save_loss_plot(loss_history, plot_path):

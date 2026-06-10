@@ -5,6 +5,8 @@ param(
     [double] $LearningRate = 4e-4,
     [string] $BestCheckpoint = "artifacts\checkpoints\base_model.pth",
     [string] $FinalCheckpoint = "artifacts\checkpoints\base_model_final.pth",
+    [string] $TrainingCheckpoint = "",
+    [string] $ResumeFrom = "",
     [string] $PlotPath = "artifacts\plots\supervised_loss.png",
     [switch] $RegenerateDataEachEpoch,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -26,6 +28,14 @@ $scriptArgs = @(
 
 if ($RegenerateDataEachEpoch) {
     $scriptArgs += "--regenerate-data-each-epoch"
+}
+
+if ($TrainingCheckpoint) {
+    $scriptArgs += @("--training-checkpoint", $TrainingCheckpoint)
+}
+
+if ($ResumeFrom) {
+    $scriptArgs += @("--resume-from", $ResumeFrom)
 }
 
 Invoke-ProjectPython @scriptArgs @ExtraArgs

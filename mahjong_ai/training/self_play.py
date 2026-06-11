@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 from mahjong_ai.agent import MahjongAgent
-from mahjong_ai.checkpoints import load_training_state, save_training_state, training_state_path
+from mahjong_ai.checkpoints import atomic_torch_save, load_training_state, save_training_state, training_state_path
 from mahjong_ai.features import (
     LOSE_PENALTY,
     WIN_REWARD,
@@ -466,10 +466,13 @@ def main(argv=None):
 
         saved_args = state.get("args", {})
         saved_capacity = saved_args.get("capacity")
-        if saved_capacity is not None and int(saved_capacity) != int(args.capacity):
+        if saved_capacity is not None and int(saved_capacity) > int(args.capacity):
             raise ValueError(
-                f"resume checkpoint capacity is {saved_capacity}, but current capacity is {args.capacity}"
+                f"resume checkpoint capacity is {saved_capacity}, but current capacity is {args.capacity}. "
+                "Use a capacity at least as large as the checkpoint."
             )
+        if saved_capacity is not None and int(saved_capacity) < int(args.capacity):
+            print(f"Expanding replay capacity from {saved_capacity} to {args.capacity}.")
 
         model.load_state_dict(state["model"])
         target_net.load_state_dict(state["target_net"])
@@ -549,7 +552,7 @@ def main(argv=None):
 
         if epoch_losses and avg_loss < best_loss:
             best_loss = avg_loss
-            torch.save(model.state_dict(), output_checkpoint)
+            atomic_torch_save(model.state_dict(), output_checkpoint)
 
         if (epoch + 1) % args.plot_every == 0 or epoch == 0:
             _save_training_outputs(
@@ -582,7 +585,7 @@ def main(argv=None):
             f"{games_per_second:.2f} games/s"
         )
 
-    torch.save(model.state_dict(), output_checkpoint)
+    atomic_torch_save(model.state_dict(), output_checkpoint)
     _save_self_play_training_state(
         training_checkpoint,
         args,

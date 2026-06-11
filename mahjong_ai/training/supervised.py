@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 
-from mahjong_ai.checkpoints import load_training_state, save_training_state, training_state_path
+from mahjong_ai.checkpoints import atomic_torch_save, load_training_state, save_training_state, training_state_path
 from mahjong_ai.model import DiscardValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, PLOT_DIR, ensure_parent
 from mahjong_ai.rules import generate_supervised_dataset
@@ -180,7 +180,7 @@ def main(argv=None):
         loss_history.append(avg_loss)
         if avg_loss < best_loss:
             best_loss = avg_loss
-            torch.save(model.state_dict(), best_checkpoint)
+            atomic_torch_save(model.state_dict(), best_checkpoint)
 
         _save_supervised_training_state(
             training_checkpoint,
@@ -197,7 +197,7 @@ def main(argv=None):
             f"epoch: {epoch}, loss: {avg_loss:.5f}, lr: {optimizer.param_groups[0]['lr']:.2e}"
         )
 
-    torch.save(model.state_dict(), final_checkpoint)
+    atomic_torch_save(model.state_dict(), final_checkpoint)
     _save_supervised_training_state(
         training_checkpoint,
         args,

@@ -106,11 +106,7 @@ class PrioritizedReplayBuffer:
         }
 
     def load_state_dict(self, state):
-        if int(state["capacity"]) != self.capacity:
-            raise ValueError(
-                f"replay capacity mismatch: checkpoint has {state['capacity']}, current run has {self.capacity}"
-            )
-
+        saved_capacity = int(state["capacity"])
         size = int(state["size"])
         if size > self.capacity:
             raise ValueError("replay checkpoint size exceeds current capacity")
@@ -118,7 +114,10 @@ class PrioritizedReplayBuffer:
         self.alpha = float(state.get("alpha", self.alpha))
         self.beta = float(state.get("beta", self.beta))
         self.size = size
-        self.pos = int(state["pos"]) % self.capacity
+        if saved_capacity < self.capacity and size == saved_capacity:
+            self.pos = size
+        else:
+            self.pos = int(state["pos"]) % self.capacity
         self.max_priority = float(state.get("max_priority", 1.0))
         self.inputs.zero_()
         self.targets.zero_()

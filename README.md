@@ -126,6 +126,14 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 .\train_self_play.ps1 -Epochs 2000 -ResumeFrom artifacts\checkpoints\self_play_model.resume.pth
 ```
 
+保存 checkpoint 时会先写临时文件，再原子替换正式文件，并保留上一份为 `.bak`。如果完整训练状态已经损坏且没有可读 `.bak`，可以从最新普通模型权重重新开始自博弈：
+
+```powershell
+.\train_self_play.ps1 -Epochs 100000 -BaseCheckpoint artifacts\checkpoints\self_play_model.pth
+```
+
+想在恢复时加大 replay buffer，可以把 `-Capacity` 调大；不能调小，因为那会丢 replay 经验。
+
 `-Epochs` 表示目标总 epoch 数，不是“再跑多少轮”。例如 checkpoint 已跑到 300，传 `-Epochs 2000` 会继续跑 301 到 2000；想加训就把目标调大。监督训练也支持同样的完整状态恢复：
 
 ```powershell

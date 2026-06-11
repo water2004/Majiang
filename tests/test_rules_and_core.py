@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from mahjong_ai.agent import MahjongAgent
+from mahjong_ai.checkpoints import backup_checkpoint_path, load_training_state, save_training_state
 from mahjong_ai.features import (
     build_action_state,
     expected_future_value_slow,
@@ -220,6 +221,49 @@ class RulesAndCoreTest(unittest.TestCase):
         self.assertTrue(torch.allclose(restored.inputs[: len(replay)], replay.inputs[: len(replay)]))
         self.assertTrue(torch.allclose(restored.targets[: len(replay)], replay.targets[: len(replay)]))
         self.assertTrue(torch.allclose(restored.priorities[: len(replay)], replay.priorities[: len(replay)]))
+
+    def test_replay_buffer_state_loads_into_larger_capacity(self):
+        replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
+        inputs = np.zeros((5, 69), dtype=np.float32)
+        inputs[:, 0] = np.arange(5, dtype=np.float32)
+        targets = np.arange(5, dtype=np.float32)
+        replay.add_many(inputs, targets, errors=targets + 1)
+
+        restored = PrioritizedReplayBuffer(capacity=8, device=torch.device("cpu"))
+        restored.load_state_dict(replay.state_dict())
+
+        self.assertEqual(len(restored), len(replay))
+        self.assertEqual(restored.pos, len(replay))
+        self.assertTrue(torch.allclose(restored.inputs[: len(replay)], replay.inputs[: len(replay)]))
+        self.assertTrue(torch.all(restored.inputs[len(replay) :] == 0))
+
+    def test_replay_buffer_state_rejects_too_small_capacity(self):
+        replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
+        replay.add_many(np.zeros((5, 69), dtype=np.float32), np.zeros(5, dtype=np.float32))
+
+        restored = PrioritizedReplayBuffer(capacity=3, device=torch.device("cpu"))
+        with self.assertRaisesRegex(ValueError, "exceeds current capacity"):
+            restored.load_state_dict(replay.state_dict())
+
+    def test_training_state_save_keeps_backup(self):
+        with TemporaryDirectory() as temp_dir:
+            checkpoint = Path(temp_dir) / "state.pth"
+            save_training_state(checkpoint, {"value": 1})
+            save_training_state(checkpoint, {"value": 2})
+
+            self.assertEqual(load_training_state(checkpoint, map_location="cpu")["value"], 2)
+            self.assertEqual(
+                torch.load(backup_checkpoint_path(checkpoint), map_location="cpu", weights_only=False)["value"],
+                1,
+            )
+
+    def test_training_state_load_falls_back_to_backup(self):
+        with TemporaryDirectory() as temp_dir:
+            checkpoint = Path(temp_dir) / "state.pth"
+            torch.save({"value": 7}, backup_checkpoint_path(checkpoint))
+            checkpoint.write_bytes(b"incomplete checkpoint")
+
+            self.assertEqual(load_training_state(checkpoint, map_location="cpu")["value"], 7)
 
     def test_parallel_self_play_writes_replay_entries(self):
         model = DiscardValueNetwork().to(device)

@@ -1,5 +1,8 @@
 from pathlib import Path
 import os
+import stat
+import time
+import warnings
 
 import torch
 
@@ -13,6 +16,34 @@ def backup_checkpoint_path(path):
     return Path(f"{Path(path)}.bak")
 
 
+def _make_writable(path):
+    try:
+        mode = path.stat().st_mode
+        path.chmod(mode | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _replace_with_retries(source, target, attempts=6):
+    source = Path(source)
+    target = Path(target)
+    delay = 0.05
+    last_error = None
+    for _ in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as exc:
+            last_error = exc
+            if source.exists():
+                _make_writable(source)
+            if target.exists():
+                _make_writable(target)
+            time.sleep(delay)
+            delay *= 2
+    raise last_error
+
+
 def atomic_torch_save(obj, path, keep_backup=True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -24,15 +55,25 @@ def atomic_torch_save(obj, path, keep_backup=True):
         torch.save(obj, temp_path)
 
         if keep_backup and path.exists():
-            os.replace(path, backup_path)
-            original_moved = True
+            try:
+                _replace_with_retries(path, backup_path)
+                original_moved = True
+            except PermissionError as exc:
+                warnings.warn(
+                    f"Could not refresh checkpoint backup {backup_path}: {exc}. "
+                    f"Keeping the existing backup and saving {path}.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                _replace_with_retries(temp_path, path)
+                return
 
-        os.replace(temp_path, path)
+        _replace_with_retries(temp_path, path)
     except Exception:
         if temp_path.exists():
             temp_path.unlink()
         if original_moved and not path.exists() and backup_path.exists():
-            os.replace(backup_path, path)
+            _replace_with_retries(backup_path, path)
         raise
 
 

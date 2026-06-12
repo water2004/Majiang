@@ -17,6 +17,8 @@ const state = {
   mode: "draw",
   history: [],
   recommendations: [],
+  claimAdvice: null,
+  claimTile: null,
   bestIndex: null,
   bestSlot: null,
   modelRuntime: null,
@@ -52,8 +54,11 @@ const battleState = {
   log: [],
   hovered: null,
   pendingClaim: null,
+  pendingDiscard: null,
+  hint: null,
   started: false,
   turnSerial: 0,
+  winner: null,
 };
 
 const canvas = document.getElementById("board");
@@ -67,13 +72,19 @@ const discardTotalEl = document.getElementById("discardTotal");
 const waitingTotalEl = document.getElementById("waitingTotal");
 const recommendationsEl = document.getElementById("recommendations");
 const bestMoveEl = document.getElementById("bestMove");
+const claimAdviceEl = document.getElementById("claimAdvice");
 const waitsEl = document.getElementById("waits");
 const tileTextEl = document.getElementById("tileText");
+const claimTileEl = document.getElementById("claimTile");
+const commitClaimTileEl = document.getElementById("commitClaimTile");
+const clearClaimTileEl = document.getElementById("clearClaimTile");
 const assistantViewEl = document.getElementById("assistantView");
 const battleViewEl = document.getElementById("battleView");
 const battleWallEl = document.getElementById("battleWall");
 const battleTurnEl = document.getElementById("battleTurn");
 const battleMessageEl = document.getElementById("battleMessage");
+const battleHintEl = document.getElementById("battleHint");
+const battleHintPanelEl = document.getElementById("battleHintPanel");
 const battleLogEl = document.getElementById("battleLog");
 const battleActionsEl = document.getElementById("battleActions");
 
@@ -109,6 +120,7 @@ function pushHistory() {
   state.history.push({
     handTiles: [...state.handTiles],
     discards: [...state.discards],
+    claimTile: state.claimTile,
   });
   if (state.history.length > 200) {
     state.history.shift();
@@ -118,6 +130,7 @@ function pushHistory() {
 function restore(snapshot) {
   state.handTiles = [...snapshot.handTiles];
   state.discards = [...snapshot.discards];
+  state.claimTile = snapshot.claimTile ?? null;
   scheduleRecommend();
   render();
 }
@@ -202,8 +215,37 @@ function discardHandSlot(slot) {
 
 function handlePaletteClick(index, shiftKey) {
   if (shiftKey || state.mode === "remove") return removeOne(index);
-  if (state.mode === "seen") return addSeenDiscard(index);
+  if (state.mode === "seen") return setClaimTile(index);
   return addToHand(index);
+}
+
+function setClaimTile(index) {
+  if (visibleCount(index) >= 4) return false;
+  pushHistory();
+  state.claimTile = index;
+  scheduleRecommend();
+  render();
+  return true;
+}
+
+function clearClaimTile() {
+  if (state.claimTile === null) return;
+  pushHistory();
+  state.claimTile = null;
+  scheduleRecommend();
+  render();
+}
+
+function commitClaimTile() {
+  if (state.claimTile === null) return false;
+  const index = state.claimTile;
+  if (visibleCount(index) >= 4) return false;
+  pushHistory();
+  state.discards[index] += 1;
+  state.claimTile = null;
+  scheduleRecommend();
+  render();
+  return true;
 }
 
 function clearAll() {
@@ -212,6 +254,8 @@ function clearAll() {
   state.handTiles = [];
   state.discards.fill(0);
   state.recommendations = [];
+  state.claimAdvice = null;
+  state.claimTile = null;
   state.bestIndex = null;
   state.bestSlot = null;
   updateRecommendations({});
@@ -289,7 +333,7 @@ function applyTextInput() {
       }
     } else if (state.mode === "seen") {
       if (visibleCount(index) < 4) {
-        state.discards[index] += 1;
+        state.claimTile = index;
         changed = true;
       }
     } else if (visibleCount(index) < 4 && state.handTiles.length < 14) {
@@ -335,6 +379,7 @@ async function requestRecommendation() {
 
 function recommendInBrowser(hand, discards) {
   validateCounts(hand, discards);
+  const visible = assistantVisibleCounts(hand, discards);
   const actions = [];
   for (let i = 0; i < 34; i += 1) {
     if (hand[i] > 0) actions.push([ACTION_DISCARD, i]);
@@ -345,11 +390,12 @@ function recommendInBrowser(hand, discards) {
       recommendations: [],
       waitingTiles: 0,
       winningDraws: [],
+      claimAdvice: recommendClaimInBrowser(hand, visible),
       inference: "browser-js",
     };
   }
 
-  const values = state.modelRuntime.predictActions(hand, discards, actions);
+  const values = state.modelRuntime.predictActions(hand, visible, actions);
   const recommendations = actions
     .map((action, i) => ({
       index: action[1],
@@ -382,8 +428,77 @@ function recommendInBrowser(hand, discards) {
     recommendations,
     waitingTiles: countImprovingDrawTypes(hand, rest),
     winningDraws,
+    claimAdvice: recommendClaimInBrowser(hand, visible),
     inference: "browser-js",
   };
+}
+
+function assistantVisibleCounts(hand, discards) {
+  const visible = [...discards];
+  if (state.claimTile !== null) visible[state.claimTile] += 1;
+  for (let i = 0; i < 34; i += 1) {
+    visible[i] = Math.min(4, Math.max(0, visible[i]));
+  }
+  validateCounts(hand, visible);
+  return visible;
+}
+
+function recommendClaimInBrowser(hand, visible) {
+  const tileIndex = state.claimTile;
+  if (tileIndex === null || !state.modelRuntime) return null;
+
+  const actions = [[ACTION_PASS, NO_TILE]];
+  if (canAssistantWinClaim(hand, tileIndex)) actions.push([ACTION_HU, tileIndex]);
+  if (hand[tileIndex] >= 2) actions.push([ACTION_PENG, tileIndex]);
+  if (hand[tileIndex] >= 3) actions.push([ACTION_MING_GANG, tileIndex]);
+
+  if (actions.length === 1) {
+    return {
+      tileIndex,
+      bestAction: [ACTION_PASS, NO_TILE],
+      recommendations: [{ action: [ACTION_PASS, NO_TILE], label: "过", value: 0 }],
+      reason: "没有可用的胡/碰/杠操作",
+    };
+  }
+
+  const values = state.modelRuntime.predictActions(hand, visible, actions, {
+    phase: PHASE_CLAIM,
+    lastDiscard: tileIndex,
+  });
+  const recommendations = actions
+    .map((action, i) => ({
+      action,
+      label: claimActionLabel(action),
+      value: action[0] === ACTION_HU ? Number.POSITIVE_INFINITY : values[i],
+    }))
+    .sort((a, b) => b.value - a.value);
+  const best = recommendations[0];
+  return {
+    tileIndex,
+    bestAction: best.action,
+    recommendations,
+    reason: claimAdviceReason(best.action, tileIndex),
+  };
+}
+
+function canAssistantWinClaim(hand, tileIndex) {
+  const claimed = [...hand];
+  claimed[tileIndex] += 1;
+  return isWinningHand(claimed);
+}
+
+function claimActionLabel(action) {
+  if (action[0] === ACTION_HU) return `胡 ${TILE_META[action[1]].text}`;
+  if (action[0] === ACTION_MING_GANG) return `杠 ${TILE_META[action[1]].text}`;
+  if (action[0] === ACTION_PENG) return `碰 ${TILE_META[action[1]].text}`;
+  return "过";
+}
+
+function claimAdviceReason(action, tileIndex) {
+  if (action[0] === ACTION_HU) return "可以胡牌，直接胡";
+  if (action[0] === ACTION_MING_GANG) return `模型建议杠 ${TILE_META[tileIndex].text}`;
+  if (action[0] === ACTION_PENG) return `模型建议碰 ${TILE_META[tileIndex].text}`;
+  return "模型建议过";
 }
 
 function recommendBattleInBrowser(player, visible, actions = null) {
@@ -503,8 +618,10 @@ function canFormMelds(counts) {
 
 function updateRecommendations(data) {
   state.recommendations = data.recommendations || [];
+  state.claimAdvice = data.claimAdvice || null;
   state.bestIndex = state.recommendations.length ? state.recommendations[0].index : null;
   updateBestSlot();
+  claimTileEl.textContent = state.claimTile === null ? "未选择" : TILE_META[state.claimTile].text;
   waitingTotalEl.textContent = data.waitingTiles === undefined ? "-" : String(data.waitingTiles);
 
   if (!state.recommendations.length) {
@@ -527,12 +644,37 @@ function updateRecommendations(data) {
       .join("");
   }
 
+  updateClaimAdvice(state.claimAdvice);
+
   if (data.winningDraws && data.winningDraws.length) {
     waitsEl.textContent = `胡牌张：${data.winningDraws.map((item) => `${TILE_META[item.index].text}×${item.remaining}`).join("  ")}`;
   } else {
     waitsEl.textContent = "";
   }
   render();
+}
+
+function updateClaimAdvice(advice) {
+  if (!advice || state.claimTile === null) {
+    claimAdviceEl.innerHTML = `
+      <span class="tile-name">响应建议</span>
+      <div class="meta">切到“别人弃牌”，点一下刚打出的牌，会判断胡/碰/杠/过</div>
+    `;
+    return;
+  }
+
+  const bestLabel = claimActionLabel(advice.bestAction);
+  const rows = advice.recommendations
+    .map((item) => {
+      const valueText = Number.isFinite(item.value) ? item.value.toFixed(3) : "必选";
+      return `${escapeHtml(item.label)} ${valueText}`;
+    })
+    .join(" · ");
+  claimAdviceEl.innerHTML = `
+    <span class="tile-name">${escapeHtml(bestLabel)}</span>
+    <div class="meta">别人刚打 ${escapeHtml(TILE_META[advice.tileIndex].text)} · ${escapeHtml(advice.reason)}</div>
+    <div class="meta">${rows}</div>
+  `;
 }
 
 function escapeHtml(value) {
@@ -549,6 +691,12 @@ function countsFromTiles(tiles) {
   const counts = Array(34).fill(0);
   for (const index of tiles) counts[index] += 1;
   return counts;
+}
+
+function countedTileEntries(tiles) {
+  return countsFromTiles(tiles)
+    .map((count, index) => ({ count, index }))
+    .filter((item) => item.count > 0);
 }
 
 function createWall() {
@@ -600,11 +748,9 @@ function availableBattleTurnActions(player) {
       : [];
   }
   const actions = [...new Set(player.hand)].map((index) => [ACTION_DISCARD, index]);
-  if (player.melds.length === 0 && player.hand.length % 3 === 2) {
+  if (player.hand.length % 3 === 2) {
     for (const index of [...new Set(player.hand)]) {
-      const nextHand = [...player.hand];
-      nextHand.splice(nextHand.indexOf(index), 1);
-      if (countBattleWinningDrawTypes(nextHand, 0) > 0) actions.push([ACTION_READY, index]);
+      if (canDeclareBattleReady(player, index)) actions.push([ACTION_READY, index]);
     }
   }
   if (player.melds.length < 4) {
@@ -621,10 +767,19 @@ function availableBattleDiscardIndices(player) {
     .map((action) => action[1]);
 }
 
+function canDeclareBattleReady(player, tileIndex) {
+  if (player.ready || player.hand.length % 3 !== 2) return false;
+  const slot = player.hand.indexOf(tileIndex);
+  if (slot < 0) return false;
+  const nextHand = [...player.hand];
+  nextHand.splice(slot, 1);
+  return countBattleWinningDrawTypes(nextHand, player.melds.length) > 0;
+}
+
 function availableBattleClaimActions(player, tileIndex) {
   const handCounts = countsFromTiles(player.hand);
   const actions = [[ACTION_PASS, NO_TILE]];
-  if (canBattleWin(player, tileIndex)) actions.push([ACTION_HU, tileIndex]);
+  if (player.ready && canBattleWin(player, tileIndex)) actions.push([ACTION_HU, tileIndex]);
   if (!player.ready && player.melds.length < 4 && handCounts[tileIndex] >= 2) {
     actions.push([ACTION_PENG, tileIndex]);
   }
@@ -635,6 +790,11 @@ function availableBattleClaimActions(player, tileIndex) {
 }
 
 function canBattleWin(player, tileIndex = null) {
+  if (!player.ready) return false;
+  return isBattleWinningShape(player, tileIndex);
+}
+
+function isBattleWinningShape(player, tileIndex = null) {
   const counts = countsFromTiles(player.hand);
   if (tileIndex !== null) counts[tileIndex] += 1;
   return isWinningWithMelds(counts, player.melds.length);
@@ -700,8 +860,11 @@ function startNewBattle() {
   battleState.log = [];
   battleState.hovered = null;
   battleState.pendingClaim = null;
+  battleState.pendingDiscard = null;
+  battleState.hint = null;
   battleState.started = true;
   battleState.turnSerial += 1;
+  battleState.winner = null;
 
   for (let round = 0; round < 13; round += 1) {
     for (let seat = 0; seat < 4; seat += 1) {
@@ -715,8 +878,13 @@ function startNewBattle() {
 }
 
 function pushBattleLog(actor, text) {
-  battleState.log.unshift({ actor, text });
-  if (battleState.log.length > 80) battleState.log.pop();
+  battleState.log.push({ actor, text });
+  if (battleState.log.length > 80) battleState.log.shift();
+  updateBattleSidebar();
+}
+
+function clearBattleHint() {
+  battleState.hint = null;
   updateBattleSidebar();
 }
 
@@ -744,6 +912,7 @@ function beginBattleTurn(serial) {
 
   if (battleState.currentPlayer === USER_SEAT) {
     battleState.phase = "user-discard";
+    clearBattleHint();
     battleState.message = player.ready ? "你已听牌，只能打刚摸到的牌" : "轮到你出牌：点击底部手牌，或按 1-9/0/Q/W/E/R";
     updateBattleSidebar();
     renderBattle();
@@ -751,6 +920,7 @@ function beginBattleTurn(serial) {
   }
 
   battleState.phase = "ai-discard";
+  battleState.hint = null;
   updateBattleSidebar();
   renderBattle();
   window.setTimeout(() => playAiDiscard(serial), 220);
@@ -792,9 +962,6 @@ function applyBattleTurnAction(player, action) {
     window.setTimeout(() => beginBattleTurn(battleState.turnSerial), 260);
     return true;
   }
-  if (actionType === ACTION_READY) {
-    player.ready = true;
-  }
   if (actionType === ACTION_DISCARD || actionType === ACTION_READY) {
     return discardBattleTile(player, player.hand.indexOf(tileIndex), actionType === ACTION_READY);
   }
@@ -806,11 +973,14 @@ function discardBattleTile(player, slot, declaredReady = false) {
   if (player.ready && player.hand[slot] !== player.drawnIndex) return false;
   const [index] = player.hand.splice(slot, 1);
   player.discards.push(index);
+  if (declaredReady) player.ready = true;
   player.drawnIndex = -1;
   sortPlayerHand(player);
   battleState.message = `${player.name} 打出 ${TILE_META[index].text}${declaredReady ? "，听牌" : ""}`;
   pushBattleLog(player.name, `打出 ${TILE_META[index].text}${declaredReady ? " · 听牌" : ""}`);
   battleState.hovered = null;
+  battleState.pendingDiscard = null;
+  battleState.hint = null;
   renderBattle();
   handleBattleClaims(player.seat, index);
   return true;
@@ -848,6 +1018,7 @@ function handleBattleClaims(discarderSeat, tileIndex) {
   if (userHu) {
     battleState.pendingClaim = { discarderSeat, tileIndex, claims: [userHu] };
     battleState.phase = "user-claim";
+    battleState.hint = null;
     battleState.message = `别人打出 ${TILE_META[tileIndex].text}，你可以胡`;
     updateBattleSidebar();
     renderBattle();
@@ -862,6 +1033,7 @@ function handleBattleClaims(discarderSeat, tileIndex) {
   if (userClaim) {
     battleState.pendingClaim = { discarderSeat, tileIndex, claims };
     battleState.phase = "user-claim";
+    battleState.hint = null;
     battleState.message = `别人打出 ${TILE_META[tileIndex].text}，你可以选择操作`;
     updateBattleSidebar();
     renderBattle();
@@ -876,6 +1048,7 @@ function handleBattleClaims(discarderSeat, tileIndex) {
 
   battleState.currentPlayer = (discarderSeat + 1) % 4;
   battleState.phase = "drawing";
+  battleState.hint = null;
   renderBattle();
   window.setTimeout(() => beginBattleTurn(battleState.turnSerial), 220);
 }
@@ -951,21 +1124,22 @@ function tileArrayFromCounts(counts) {
 
 function applyBattleClaim(claim, discarderSeat, tileIndex) {
   const player = claim.player;
+  const discarder = battleState.players[discarderSeat];
   battleState.pendingClaim = null;
   if (claim.type === "hu") {
-    finishBattle(player.name, `${player.name} 荣胡 ${TILE_META[tileIndex].text}`);
+    finishBattle(player.name, `${player.name} 荣胡 ${discarder.name} 打出的 ${TILE_META[tileIndex].text}`);
     return;
   }
 
-  const discarder = battleState.players[discarderSeat];
   const riverIndex = discarder.discards.lastIndexOf(tileIndex);
   if (riverIndex >= 0) discarder.discards.splice(riverIndex, 1);
 
   removeTilesFromBattleHand(player, tileIndex, claim.type === "gang" ? 3 : 2);
   player.melds.push({ type: claim.type, index: tileIndex });
   player.drawnIndex = -1;
-  battleState.message = `${player.name} ${claim.type === "gang" ? "明杠" : "碰"} ${TILE_META[tileIndex].text}`;
-  pushBattleLog(player.name, `${claim.type === "gang" ? "明杠" : "碰"} ${TILE_META[tileIndex].text}`);
+  const claimLabel = claim.type === "gang" ? "明杠" : "碰";
+  battleState.message = `${player.name} ${claimLabel} ${discarder.name} 打出的 ${TILE_META[tileIndex].text}`;
+  pushBattleLog(player.name, `${claimLabel} ${discarder.name} 打出的 ${TILE_META[tileIndex].text}`);
 
   if (claim.type === "gang") {
     battleState.currentPlayer = player.seat;
@@ -978,6 +1152,7 @@ function applyBattleClaim(claim, discarderSeat, tileIndex) {
   battleState.currentPlayer = player.seat;
   if (player.seat === USER_SEAT) {
     battleState.phase = "user-discard";
+    battleState.hint = null;
     battleState.message = "你碰牌后需要打出一张";
     renderBattle();
     return;
@@ -1022,6 +1197,9 @@ function resolveUserClaim(type) {
 function finishBattle(winner, message) {
   battleState.phase = "finished";
   battleState.message = message;
+  battleState.hint = null;
+  battleState.winner = winner;
+  for (const player of battleState.players) sortPlayerHand(player);
   pushBattleLog(winner, message);
   updateBattleSidebar();
   renderBattle();
@@ -1029,7 +1207,33 @@ function finishBattle(winner, message) {
 
 function userDiscardBattleSlot(slot) {
   if (battleState.phase !== "user-discard" || battleState.currentPlayer !== USER_SEAT) return false;
-  return discardBattleTile(battleState.players[USER_SEAT], slot);
+  const player = battleState.players[USER_SEAT];
+  if (!player || slot < 0 || slot >= player.hand.length) return false;
+  const tileIndex = player.hand[slot];
+  if (!player.ready && canDeclareBattleReady(player, tileIndex)) {
+    battleState.pendingDiscard = { slot, tileIndex };
+    battleState.hint = null;
+    battleState.message = `打出 ${TILE_META[tileIndex].text} 后可以听牌`;
+    updateBattleSidebar();
+    renderBattle();
+    return true;
+  }
+  return discardBattleTile(player, slot);
+}
+
+function resolveUserDiscardChoice(mode) {
+  const pending = battleState.pendingDiscard;
+  const player = battleState.players[USER_SEAT];
+  if (!pending || !player || battleState.phase !== "user-discard") return;
+  if (mode === "cancel") {
+    battleState.pendingDiscard = null;
+    battleState.message = player.ready ? "你已听牌，只能打刚摸到的牌" : "轮到你出牌：点击底部手牌，或按 1-9/0/Q/W/E/R";
+    updateBattleSidebar();
+    renderBattle();
+    return;
+  }
+  const slot = player.hand[pending.slot] === pending.tileIndex ? pending.slot : player.hand.indexOf(pending.tileIndex);
+  discardBattleTile(player, slot, mode === "ready");
 }
 
 function updateBattleSidebar() {
@@ -1039,6 +1243,7 @@ function updateBattleSidebar() {
     <span class="tile-name">${escapeHtml(battleState.phase === "finished" ? "本局结束" : "本局进行中")}</span>
     <div class="meta">${escapeHtml(battleState.message)}</div>
   `;
+  updateBattleHintPanel();
   battleLogEl.innerHTML = battleState.log
     .map((item) => `
       <li>
@@ -1055,10 +1260,127 @@ function updateBattleSidebar() {
       ...userClaims.map((claim) => `<button data-claim="${claim.type}">${claim.type === "hu" ? "胡" : claim.type === "gang" ? "杠" : "碰"}</button>`),
       `<button data-claim="pass">过</button>`,
     ].join("");
+  } else if (battleState.pendingDiscard) {
+    battleActionsEl.hidden = false;
+    battleActionsEl.innerHTML = [
+      `<button data-discard-mode="ready">听牌打出</button>`,
+      `<button data-discard-mode="normal">普通打出</button>`,
+      `<button data-discard-mode="cancel">取消</button>`,
+    ].join("");
   } else {
     battleActionsEl.hidden = true;
     battleActionsEl.innerHTML = "";
   }
+}
+
+function updateBattleHintPanel() {
+  if (!battleState.hint) {
+    battleHintPanelEl.innerHTML = `
+      <span class="tile-name">AI建议</span>
+      <div class="meta">轮到你出牌或响应时点击按钮查看推荐</div>
+    `;
+    return;
+  }
+  battleHintPanelEl.innerHTML = `
+    <span class="tile-name">${escapeHtml(battleState.hint.title)}</span>
+    <div class="meta">${escapeHtml(battleState.hint.summary)}</div>
+    <div class="hint-list">
+      ${battleState.hint.items.map((item) => `
+        <div>
+          <span>${escapeHtml(item.label)}</span>
+          <strong>${escapeHtml(item.value)}</strong>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function showBattleHint() {
+  if (!state.modelRuntime || !battleState.players.length) {
+    battleState.hint = {
+      title: "AI建议",
+      summary: "模型还没有加载完成",
+      items: [],
+    };
+    updateBattleSidebar();
+    return;
+  }
+
+  if (battleState.phase === "user-discard" && battleState.currentPlayer === USER_SEAT) {
+    battleState.hint = buildUserTurnHint();
+  } else if (battleState.phase === "user-claim" && battleState.pendingClaim) {
+    battleState.hint = buildUserClaimHint();
+  } else {
+    battleState.hint = {
+      title: "AI建议",
+      summary: "当前没有需要你操作的动作",
+      items: [],
+    };
+  }
+  updateBattleSidebar();
+}
+
+function buildUserTurnHint() {
+  const player = battleState.players[USER_SEAT];
+  const visible = visibleBattleDiscards();
+  const actions = availableBattleTurnActions(player);
+  const values = state.modelRuntime.predictActions(countsFromTiles(player.hand), visible, actions, {
+    phase: PHASE_TURN,
+    meldCount: player.melds.length,
+    ready: player.ready,
+    drawnIndex: player.drawnIndex,
+    meldCounts: battleMeldCounts(player),
+  });
+  const items = actions
+    .map((action, i) => ({
+      action,
+      label: turnActionLabel(action),
+      value: values[i],
+    }))
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 6);
+  const best = items[0];
+  return {
+    title: best ? best.label : "无可用动作",
+    summary: best ? `推荐 ${best.label}` : "当前没有可用动作",
+    items: items.map((item) => ({ label: item.label, value: item.value.toFixed(3) })),
+  };
+}
+
+function buildUserClaimHint() {
+  const pending = battleState.pendingClaim;
+  const player = battleState.players[USER_SEAT];
+  const actions = [[ACTION_PASS, NO_TILE], ...pending.claims.filter((claim) => claim.player.seat === USER_SEAT).map((claim) => claim.action)];
+  const visible = visibleBattleDiscards();
+  visible[pending.tileIndex] = Math.min(4, visible[pending.tileIndex] + 1);
+  const values = state.modelRuntime.predictActions(countsFromTiles(player.hand), visible, actions, {
+    phase: PHASE_CLAIM,
+    meldCount: player.melds.length,
+    ready: player.ready,
+    drawnIndex: player.drawnIndex,
+    lastDiscard: pending.tileIndex,
+    meldCounts: battleMeldCounts(player),
+  });
+  const items = actions
+    .map((action, i) => ({
+      action,
+      label: claimActionLabel(action),
+      value: action[0] === ACTION_HU ? Number.POSITIVE_INFINITY : values[i],
+    }))
+    .sort((a, b) => b.value - a.value);
+  const best = items[0];
+  return {
+    title: best ? best.label : "过",
+    summary: `别人打出 ${TILE_META[pending.tileIndex].text}`,
+    items: items.map((item) => ({ label: item.label, value: Number.isFinite(item.value) ? item.value.toFixed(3) : "必选" })),
+  };
+}
+
+function turnActionLabel(action) {
+  if (action[0] === ACTION_READY) return `听牌打 ${TILE_META[action[1]].text}`;
+  if (action[0] === ACTION_AN_GANG) return `暗杠 ${TILE_META[action[1]].text}`;
+  if (action[0] === ACTION_DISCARD) return `打 ${TILE_META[action[1]].text}`;
+  return claimActionLabel(action);
 }
 
 function canvasPoint(event) {
@@ -1098,6 +1420,7 @@ function roundRect(x, y, w, h, r) {
 
 function drawTileFace(x, y, w, h, index, options = {}) {
   const best = options.best;
+  const marked = options.marked;
   const hovered = options.hovered;
   const small = options.small;
   ctx.save();
@@ -1105,18 +1428,20 @@ function drawTileFace(x, y, w, h, index, options = {}) {
   ctx.shadowBlur = options.shadow ? 14 : 0;
   ctx.shadowOffsetY = options.shadow ? 6 : 0;
   roundRect(x, y, w, h, 8);
-  ctx.fillStyle = best ? "#e8f6ee" : "#fffdf7";
-  ctx.strokeStyle = best ? "#207c62" : hovered ? "#829c90" : "#d4cbbb";
-  ctx.lineWidth = best ? 4 : 1.5;
+  ctx.fillStyle = best || marked ? "#e8f6ee" : "#fffdf7";
+  ctx.strokeStyle = best || marked ? "#207c62" : hovered ? "#829c90" : "#d4cbbb";
+  ctx.lineWidth = best || marked ? 4 : 1.5;
   ctx.fill();
   ctx.stroke();
   ctx.shadowColor = "transparent";
 
+  const label = TILE_META[index].text;
+  const fontSize = options.fontSize || Math.max(11, Math.min(small ? 20 : 31, Math.floor(w * (small ? 0.58 : 0.48))));
   ctx.fillStyle = index >= 31 ? "#b7453f" : index >= 27 ? "#17211b" : index < 9 ? "#1f5f9b" : index < 18 ? "#207c62" : "#9a3d35";
-  ctx.font = `${small ? 20 : 31}px Segoe UI, Microsoft YaHei, sans-serif`;
+  ctx.font = `${fontSize}px Segoe UI, Microsoft YaHei, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(TILE_META[index].text, x + w / 2, y + h * 0.48);
+  ctx.fillText(label, x + w / 2, y + h * 0.48);
 
   if (best) {
     ctx.fillStyle = "#207c62";
@@ -1144,7 +1469,7 @@ function drawPalette() {
   ctx.fillStyle = "#17211b";
   ctx.font = "700 19px Segoe UI, Microsoft YaHei, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText(state.mode === "draw" ? "点牌加入手牌" : state.mode === "seen" ? "点牌记录别人弃牌" : "点牌修正误输入", 32, 40);
+  ctx.fillText(state.mode === "draw" ? "点牌加入手牌" : state.mode === "seen" ? "点刚打出的牌" : "点牌修正误输入", 32, 40);
 
   const w = 50;
   const h = 64;
@@ -1207,6 +1532,17 @@ function drawDiscardRiver() {
     ctx.textBaseline = "middle";
     ctx.fillText("还没有已见牌", canvas.width / 2, 354);
   }
+
+  if (state.claimTile !== null) {
+    const x = canvas.width - 180;
+    const y = 292;
+    ctx.fillStyle = "#17211b";
+    ctx.font = "700 15px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText("别人刚打", x + 42, y - 12);
+    drawTileFace(x + 18, y, 52, 62, state.claimTile, { small: true, marked: true });
+  }
 }
 
 function drawHandRack() {
@@ -1252,7 +1588,8 @@ function drawTileBack(x, y, w, h) {
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
-  roundRect(x + 8, y + 8, w - 16, h - 16, 5);
+  const inset = Math.max(3, Math.min(8, Math.floor(Math.min(w, h) * 0.22)));
+  roundRect(x + inset, y + inset, w - inset * 2, h - inset * 2, 5);
   ctx.fill();
   ctx.restore();
 }
@@ -1260,9 +1597,9 @@ function drawTileBack(x, y, w, h) {
 function drawBattleOpponent(player, x, y, w, h, align) {
   const active = battleState.currentPlayer === player.seat && battleState.phase !== "finished";
   roundRect(x, y, w, h, 8);
-  ctx.fillStyle = active ? "#e6f3eb" : "#f7faf7";
-  ctx.strokeStyle = active ? "#207c62" : "#ccd7cf";
-  ctx.lineWidth = active ? 2.5 : 1.2;
+  ctx.fillStyle = player.ready ? "#fff8df" : active ? "#e6f3eb" : "#f7faf7";
+  ctx.strokeStyle = player.ready ? "#d69a1e" : active ? "#207c62" : "#ccd7cf";
+  ctx.lineWidth = player.ready ? 3 : active ? 2.5 : 1.2;
   ctx.fill();
   ctx.stroke();
 
@@ -1271,34 +1608,75 @@ function drawBattleOpponent(player, x, y, w, h, align) {
   ctx.textAlign = align || "left";
   ctx.textBaseline = "alphabetic";
   const nameX = align === "right" ? x + w - 16 : x + 16;
-  ctx.fillText(`${player.name}${player.ready ? " · 听" : ""}`, nameX, y + 28);
+  ctx.fillText(player.name, nameX, y + 28);
+  if (player.ready) {
+    const badgeW = 36;
+    const badgeH = 22;
+    const badgeX = align === "right" ? x + 16 : x + w - badgeW - 16;
+    const badgeY = y + 12;
+    roundRect(badgeX, badgeY, badgeW, badgeH, 11);
+    ctx.fillStyle = "#d69a1e";
+    ctx.fill();
+    ctx.fillStyle = "#fffdf5";
+    ctx.font = "800 14px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("听", badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
+  }
 
   ctx.fillStyle = "#66736c";
   ctx.font = "13px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.textAlign = align || "left";
   ctx.fillText(`手牌 ${player.hand.length} · 副露 ${player.melds.length} · 弃牌 ${player.discards.length}`, nameX, y + 50);
 
-  const backW = 22;
-  const backH = 32;
-  const gap = 4;
-  const shown = Math.min(player.hand.length, Math.floor((w - 32) / (backW + gap)));
-  const startX = align === "right" ? x + w - 16 - shown * (backW + gap) + gap : x + 16;
-  for (let i = 0; i < shown; i += 1) {
-    drawTileBack(startX + i * (backW + gap), y + 68, backW, backH);
+  const revealed = battleState.phase === "finished";
+  drawCompactBattleHand(player.hand, x + 16, y + 66, w - 32, h - 78, align, revealed);
+}
+
+function drawCompactBattleHand(hand, x, y, w, h, align, revealed) {
+  const count = hand.length;
+  if (!count) return;
+  const gap = revealed ? 4 : 3;
+  const preferredTileW = revealed ? 34 : 24;
+  const preferredTileH = revealed ? 44 : 34;
+  const oneRowW = count * preferredTileW + Math.max(0, count - 1) * gap;
+  const rows = oneRowW <= w || h < preferredTileH * 2 + 6 ? 1 : 2;
+  const perRow = Math.ceil(count / rows);
+  const tileW = Math.max(revealed ? 22 : 18, Math.min(preferredTileW, Math.floor((w - Math.max(0, perRow - 1) * gap) / perRow)));
+  const tileH = Math.min(preferredTileH, Math.max(24, Math.floor((h - Math.max(0, rows - 1) * 6) / rows)));
+  const rowGap = rows === 1 ? 0 : Math.min(6, Math.max(3, h - rows * tileH));
+
+  for (let row = 0; row < rows; row += 1) {
+    const rowStart = row * perRow;
+    const rowCount = Math.min(perRow, count - rowStart);
+    const totalW = rowCount * tileW + Math.max(0, rowCount - 1) * gap;
+    const startX = align === "right" ? x + w - totalW : x;
+    const ty = y + row * (tileH + rowGap);
+    for (let i = 0; i < rowCount; i += 1) {
+      const tx = startX + i * (tileW + gap);
+      if (revealed) drawTileFace(tx, ty, tileW, tileH, hand[rowStart + i], { small: true });
+      else drawTileBack(tx, ty, tileW, tileH);
+    }
   }
 }
 
-function drawBattleMelds(player, x, y, align = "left") {
+function drawBattleMelds(player, x, y, align = "left", options = {}) {
   const melds = player.melds || [];
-  const tileW = 30;
-  const tileH = 38;
-  const gap = 5;
+  const tileW = options.tileW || 30;
+  const tileH = options.tileH || 38;
+  const gap = options.gap || 5;
+  const perRow = options.perRow || melds.length || 1;
+  const rowGap = options.rowGap || 8;
   for (let meldIndex = 0; meldIndex < melds.length; meldIndex += 1) {
     const meld = melds[meldIndex];
     const count = meld.type.includes("gang") ? 4 : 3;
     const groupW = count * tileW + (count - 1) * 2;
-    const groupX = align === "right" ? x - meldIndex * (groupW + gap) - groupW : x + meldIndex * (groupW + gap);
+    const row = Math.floor(meldIndex / perRow);
+    const col = meldIndex % perRow;
+    const groupX = align === "right" ? x - col * (groupW + gap) - groupW : x + col * (groupW + gap);
+    const groupY = y + row * (tileH + rowGap);
     for (let i = 0; i < count; i += 1) {
-      drawTileFace(groupX + i * (tileW + 2), y, tileW, tileH, meld.index, { small: true });
+      drawTileFace(groupX + i * (tileW + 2), groupY, tileW, tileH, meld.index, { small: true });
     }
   }
 }
@@ -1316,29 +1694,36 @@ function drawBattleDiscardRiver(player, x, y, w, h) {
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   ctx.fillText(`${player.name} 牌河`, x + 12, y + 24);
+  if (player.discards.length) {
+    ctx.fillStyle = "#66736c";
+    ctx.font = "12px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(`共 ${player.discards.length} 张`, x + w - 12, y + 24);
+  }
 
   const tileW = 34;
   const tileH = 42;
   const gap = 6;
   const columns = Math.max(1, Math.floor((w - 24) / (tileW + gap)));
-  const maxRows = Math.max(1, Math.floor((h - tileH - 49) / (tileH + 18)) + 1);
+  const maxRows = Math.max(1, Math.floor((h - tileH - 45) / (tileH + 8)) + 1);
   const maxTiles = columns * maxRows;
-  const overflow = Math.max(0, player.discards.length - maxTiles);
-  const start = overflow > 0 ? overflow : 0;
-  const shown = player.discards.slice(start);
+  const entries = countedTileEntries(player.discards);
+  const overflow = Math.max(0, entries.length - maxTiles);
+  const shown = overflow > 0 ? entries.slice(overflow) : entries;
 
   for (let i = 0; i < shown.length; i += 1) {
-    const absolute = start + i + 1;
     const col = i % columns;
     const row = Math.floor(i / columns);
     const tx = x + 12 + col * (tileW + gap);
-    const ty = y + 36 + row * (tileH + 18);
-    drawTileFace(tx, ty, tileW, tileH, shown[i], { small: true });
+    const ty = y + 36 + row * (tileH + 8);
+    drawTileFace(tx, ty, tileW, tileH, shown[i].index, { small: true });
     ctx.fillStyle = "#66736c";
-    ctx.font = "11px Segoe UI, Microsoft YaHei, sans-serif";
-    ctx.textAlign = "center";
+    ctx.font = "700 11px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "right";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText(String(absolute), tx + tileW / 2, ty + tileH + 13);
+    if (shown[i].count > 1) {
+      ctx.fillText(`×${shown[i].count}`, tx + tileW - 3, ty + tileH - 5);
+    }
   }
 
   if (!player.discards.length) {
@@ -1351,12 +1736,12 @@ function drawBattleDiscardRiver(player, x, y, w, h) {
     ctx.fillStyle = "#66736c";
     ctx.font = "12px Segoe UI, Microsoft YaHei, sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(`前 ${overflow} 张已折叠`, x + w - 12, y + 24);
+    ctx.fillText(`另 ${overflow} 种已折叠`, x + w - 12, y + h - 10);
   }
 }
 
 function drawBattleCenter() {
-  roundRect(394, 260, 452, 148, 12);
+  roundRect(394, 292, 452, 148, 12);
   ctx.fillStyle = "#d8e5db";
   ctx.strokeStyle = "#bfd0c4";
   ctx.lineWidth = 1.5;
@@ -1367,15 +1752,98 @@ function drawBattleCenter() {
   ctx.font = "800 26px Segoe UI, Microsoft YaHei, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(battleState.phase === "finished" ? "本局结束" : "对战中", 620, 300);
+  ctx.fillText("对战中", 620, 332);
 
   ctx.fillStyle = "#66736c";
   ctx.font = "16px Segoe UI, Microsoft YaHei, sans-serif";
-  ctx.fillText(`牌墙 ${battleState.wall.length} · 当前 ${battleState.players[battleState.currentPlayer]?.name || "-"}`, 620, 336);
+  ctx.fillText(`牌墙 ${battleState.wall.length} · 当前 ${battleState.players[battleState.currentPlayer]?.name || "-"}`, 620, 368);
 
   ctx.fillStyle = "#17211b";
   ctx.font = "17px Segoe UI, Microsoft YaHei, sans-serif";
-  wrapCanvasText(battleState.message, 620, 372, 400, 24);
+  wrapCanvasText(battleState.message, 620, 404, 400, 24);
+}
+
+function drawBattleRevealRow(player, x, y, w, h) {
+  const winner = battleState.winner === player.name;
+  roundRect(x, y, w, h, 10);
+  ctx.fillStyle = winner ? "#fff8df" : "#f7faf7";
+  ctx.strokeStyle = winner ? "#d69a1e" : "#cbd8d0";
+  ctx.lineWidth = winner ? 2.5 : 1.2;
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#17211b";
+  ctx.font = "800 20px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(player.name, x + 18, y + 34);
+
+  if (winner || player.ready) {
+    const badgeText = winner ? "胜" : "听";
+    roundRect(x + 18, y + 48, 42, 24, 12);
+    ctx.fillStyle = winner ? "#d69a1e" : "#207c62";
+    ctx.fill();
+    ctx.fillStyle = "#fffdf5";
+    ctx.font = "800 14px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badgeText, x + 39, y + 60.5);
+  }
+
+  ctx.fillStyle = "#66736c";
+  ctx.font = "13px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(`手牌 ${player.hand.length} · 副露 ${player.melds.length} · 弃牌 ${player.discards.length}`, x + 18, y + h - 20);
+
+  const handX = x + 138;
+  const handW = w - 168;
+  drawRevealedTileRun(player.hand, handX, y + 20, handW, 54);
+  if (player.melds.length) {
+    ctx.fillStyle = "#66736c";
+    ctx.font = "13px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.fillText("副露", handX, y + 100);
+    drawBattleMelds(player, handX + 42, y + 74, "left", { tileW: 28, tileH: 36, gap: 8, perRow: 4, rowGap: 4 });
+  }
+}
+
+function drawRevealedTileRun(hand, x, y, w, tileH) {
+  const count = hand.length;
+  if (!count) return;
+  const gap = 5;
+  const tileW = Math.max(26, Math.min(40, Math.floor((w - Math.max(0, count - 1) * gap) / count)));
+  const totalW = count * tileW + Math.max(0, count - 1) * gap;
+  const startX = x + Math.max(0, (w - totalW) / 2);
+  for (let i = 0; i < count; i += 1) {
+    drawTileFace(startX + i * (tileW + gap), y, tileW, tileH, hand[i], { small: true });
+  }
+}
+
+function drawBattleFinishedSummary() {
+  ctx.fillStyle = "#dfe8e1";
+  ctx.fillRect(0, 0, battleCanvas.width, battleCanvas.height);
+
+  roundRect(30, 24, 1180, 100, 12);
+  ctx.fillStyle = "#d8e5db";
+  ctx.strokeStyle = "#bfd0c4";
+  ctx.lineWidth = 1.5;
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#17211b";
+  ctx.font = "800 30px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("本局结束", 620, 58);
+
+  ctx.fillStyle = "#66736c";
+  ctx.font = "17px Segoe UI, Microsoft YaHei, sans-serif";
+  wrapCanvasText(battleState.message, 620, 92, 860, 24);
+
+  const order = [2, 1, 0, 3];
+  for (let i = 0; i < order.length; i += 1) {
+    drawBattleRevealRow(battleState.players[order[i]], 54, 154 + i * 168, 1132, 142);
+  }
 }
 
 function wrapCanvasText(text, x, y, maxWidth, lineHeight) {
@@ -1404,26 +1872,36 @@ function drawBattleUserHand() {
   const gap = count > 13 ? 4 : 7;
   const totalW = count * tileW + Math.max(0, count - 1) * gap;
   const startX = Math.max(28, (battleCanvas.width - totalW) / 2);
-  const y = 638;
+  const y = 790;
 
   ctx.fillStyle = "#17211b";
   ctx.font = "700 19px Segoe UI, Microsoft YaHei, sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillText(battleState.phase === "user-discard" ? "你的手牌：点击出牌" : "你的手牌", 32, 618);
+  ctx.fillText(battleState.phase === "user-discard" ? "你的手牌：点击出牌" : "你的手牌", 32, 756);
   if (player.ready) {
-    ctx.fillStyle = "#b98928";
-    ctx.font = "700 14px Segoe UI, Microsoft YaHei, sans-serif";
-    ctx.fillText("听牌中", 168, 618);
+    roundRect(168, 738, 60, 24, 12);
+    ctx.fillStyle = "#d69a1e";
+    ctx.fill();
+    ctx.fillStyle = "#fffdf5";
+    ctx.font = "800 14px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("听牌中", 198, 750.5);
   }
 
   for (let slot = 0; slot < count; slot += 1) {
     const index = player.hand[slot];
     const hovered = battleState.hovered && battleState.hovered.type === "battle-hand" && battleState.hovered.slot === slot;
     const active = battleState.phase === "user-discard" && (!player.ready || index === player.drawnIndex);
+    const readyCandidate = active && !player.ready && canDeclareBattleReady(player, index);
     const tx = startX + slot * (tileW + gap);
-    const ty = y - (hovered && active ? 14 : 0);
-    drawTileFace(tx, ty, tileW, tileH, index, { hovered: hovered && active, shadow: hovered && active });
+    const ty = y - (hovered && active ? 14 : readyCandidate ? 8 : 0);
+    drawTileFace(tx, ty, tileW, tileH, index, {
+      best: readyCandidate,
+      hovered: hovered && active,
+      shadow: (hovered && active) || readyCandidate,
+    });
     if (player.ready && index !== player.drawnIndex) {
       ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
       roundRect(tx, ty, tileW, tileH, 8);
@@ -1454,19 +1932,24 @@ function renderBattle() {
     return;
   }
 
-  drawBattleOpponent(battleState.players[2], 420, 26, 400, 112, "left");
-  drawBattleOpponent(battleState.players[3], 30, 248, 280, 118, "left");
-  drawBattleOpponent(battleState.players[1], 930, 248, 280, 118, "right");
+  if (battleState.phase === "finished") {
+    drawBattleFinishedSummary();
+    return;
+  }
 
-  drawBattleDiscardRiver(battleState.players[2], 386, 150, 468, 96);
-  drawBattleDiscardRiver(battleState.players[3], 30, 380, 348, 162);
-  drawBattleDiscardRiver(battleState.players[1], 862, 380, 348, 162);
-  drawBattleDiscardRiver(battleState.players[0], 386, 418, 468, 154);
+  drawBattleOpponent(battleState.players[2], 360, 24, 520, 128, "left");
+  drawBattleOpponent(battleState.players[3], 30, 250, 330, 134, "left");
+  drawBattleOpponent(battleState.players[1], 880, 250, 330, 134, "right");
+
+  drawBattleDiscardRiver(battleState.players[2], 370, 166, 500, 100);
+  drawBattleDiscardRiver(battleState.players[3], 30, 402, 330, 174);
+  drawBattleDiscardRiver(battleState.players[1], 880, 402, 330, 174);
+  drawBattleDiscardRiver(battleState.players[0], 370, 486, 500, 142);
   drawBattleCenter();
-  drawBattleMelds(battleState.players[3], 48, 548);
-  drawBattleMelds(battleState.players[1], 1192, 548, "right");
-  drawBattleMelds(battleState.players[2], 420, 114);
-  drawBattleMelds(battleState.players[0], 32, 574);
+  drawBattleMelds(battleState.players[3], 48, 592);
+  drawBattleMelds(battleState.players[1], 1192, 592, "right");
+  drawBattleMelds(battleState.players[2], 420, 132);
+  drawBattleMelds(battleState.players[0], 386, 646, "left", { perRow: 4, rowGap: 4 });
   drawBattleUserHand();
 }
 
@@ -1493,6 +1976,9 @@ document.getElementById("clear").addEventListener("click", clearAll);
 document.getElementById("refresh").addEventListener("click", requestRecommendation);
 document.getElementById("applyText").addEventListener("click", applyTextInput);
 document.getElementById("newBattle").addEventListener("click", startNewBattle);
+battleHintEl.addEventListener("click", showBattleHint);
+commitClaimTileEl.addEventListener("click", commitClaimTile);
+clearClaimTileEl.addEventListener("click", clearClaimTile);
 
 tileTextEl.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -1549,9 +2035,15 @@ battleCanvas.addEventListener("mouseleave", () => {
 });
 
 battleActionsEl.addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-claim]");
-  if (!button) return;
-  resolveUserClaim(button.dataset.claim);
+  const claimButton = event.target.closest("button[data-claim]");
+  if (claimButton) {
+    resolveUserClaim(claimButton.dataset.claim);
+    return;
+  }
+  const discardButton = event.target.closest("button[data-discard-mode]");
+  if (discardButton) {
+    resolveUserDiscardChoice(discardButton.dataset.discardMode);
+  }
 });
 
 recommendationsEl.addEventListener("click", (event) => {
@@ -1576,6 +2068,15 @@ window.addEventListener("keydown", (event) => {
       if (claim) {
         event.preventDefault();
         resolveUserClaim(claim);
+      }
+      return;
+    }
+    if (battleState.pendingDiscard) {
+      const map = { T: "ready", ENTER: "ready", " ": "normal", ESCAPE: "cancel" };
+      const mode = map[key] || map[event.key.toUpperCase()];
+      if (mode) {
+        event.preventDefault();
+        resolveUserDiscardChoice(mode);
       }
       return;
     }

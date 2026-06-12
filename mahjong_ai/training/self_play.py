@@ -121,6 +121,7 @@ def make_training_game(model, ready_start_rate=0.0):
                 players[ready_player].hand.add_card(wall.draw())
         else:
             players[ready_player].hand.data = ready_hand
+            players[ready_player].ready = True
             for tile_index, count in enumerate(ready_hand):
                 for _ in range(int(count)):
                     wall.rest.remove_index(tile_index)

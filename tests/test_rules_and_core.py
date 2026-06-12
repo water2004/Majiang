@@ -1,5 +1,7 @@
 import json
+import os
 import unittest
+from unittest import mock
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
@@ -42,7 +44,7 @@ from mahjong_ai.rules import (
 )
 from mahjong_ai.training.self_play import PendingDecision, TrainingGameState, _apply_discard_and_claims, _sample_ready_hand, play_training_games
 from mahjong_ai.web_app import validate_counts
-from mahjong_ai.web_model_export import export_web_model
+from mahjong_ai.web_model_export import export_web_model, load_model_state_dict
 from tests import reference_rules
 
 
@@ -240,6 +242,38 @@ class RulesAndCoreTest(unittest.TestCase):
 
         self.assertEqual(agent.legal_turn_actions(), [(ACTION_DISCARD, 21)])
 
+    def test_agent_must_be_ready_to_win(self):
+        self_draw_agent = MahjongAgent()
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20]:
+            self_draw_agent.hand.add_card(index_to_card(idx))
+
+        self.assertFalse(self_draw_agent.draw_tile(index_to_card(21)))
+
+        ready_agent = MahjongAgent()
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20]:
+            ready_agent.hand.add_card(index_to_card(idx))
+        ready_agent.ready = True
+
+        self.assertTrue(ready_agent.draw_tile(index_to_card(21)))
+
+    def test_agent_must_be_ready_to_claim_hu(self):
+        agent = MahjongAgent()
+        for idx in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 18]:
+            agent.hand.add_card(index_to_card(idx))
+
+        self.assertNotIn((ACTION_HU, 0), agent.legal_claim_actions(index_to_card(0)))
+
+        agent.ready = True
+        self.assertIn((ACTION_HU, 0), agent.legal_claim_actions(index_to_card(0)))
+
+    def test_open_meld_hand_can_declare_ready(self):
+        agent = MahjongAgent()
+        agent.melds.append(("peng", 26))
+        for idx in [4, 4, 12, 14, 15, 15, 16, 17, 19, 20, 21]:
+            agent.hand.add_card(index_to_card(idx))
+
+        self.assertIn((ACTION_READY, 15), agent.legal_turn_actions())
+
     def test_agent_can_peng_and_immediately_discards(self):
         model = ActionValueNetwork().to(device)
         agent = MahjongAgent()
@@ -270,6 +304,8 @@ class RulesAndCoreTest(unittest.TestCase):
         peng_actions = peng_agent.legal_claim_actions(index_to_card(0))
         hu_actions = hu_agent.legal_claim_actions(index_to_card(0))
         self.assertIn((ACTION_PENG, 0), peng_actions)
+        hu_agent.ready = True
+        hu_actions = hu_agent.legal_claim_actions(index_to_card(0))
         self.assertIn((ACTION_HU, 0), hu_actions)
         claims = [
             (1, (ACTION_PENG, 0)),
@@ -361,6 +397,30 @@ class RulesAndCoreTest(unittest.TestCase):
                 1,
             )
 
+    def test_training_state_save_survives_backup_permission_error(self):
+        with TemporaryDirectory() as temp_dir:
+            checkpoint = Path(temp_dir) / "state.pth"
+            backup = backup_checkpoint_path(checkpoint)
+            save_training_state(checkpoint, {"value": 1})
+            save_training_state(checkpoint, {"value": 2})
+
+            real_replace = os.replace
+
+            def replace_with_locked_backup(source, target):
+                if Path(target) == backup:
+                    raise PermissionError("backup is locked")
+                return real_replace(source, target)
+
+            with mock.patch("mahjong_ai.checkpoints.os.replace", side_effect=replace_with_locked_backup):
+                with self.assertWarnsRegex(RuntimeWarning, "Could not refresh checkpoint backup"):
+                    save_training_state(checkpoint, {"value": 3})
+
+            self.assertEqual(load_training_state(checkpoint, map_location="cpu")["value"], 3)
+            self.assertEqual(
+                torch.load(backup, map_location="cpu", weights_only=False)["value"],
+                1,
+            )
+
     def test_training_state_load_falls_back_to_backup(self):
         with TemporaryDirectory() as temp_dir:
             checkpoint = Path(temp_dir) / "state.pth"
@@ -435,6 +495,16 @@ class RulesAndCoreTest(unittest.TestCase):
             self.assertEqual(manifest["totalFloats"], sum(entry["length"] for entry in manifest["tensors"]))
             self.assertTrue(weights_path.exists())
             self.assertEqual(weights_path.stat().st_size, manifest["totalFloats"] * 4)
+
+    def test_web_model_export_reads_resume_checkpoint(self):
+        with TemporaryDirectory() as temp_dir:
+            model = ActionValueNetwork().to(device)
+            checkpoint = Path(temp_dir) / "resume.pth"
+            torch.save({"kind": "self_play_training_state", "model": model.state_dict()}, checkpoint)
+
+            state = load_model_state_dict(checkpoint)
+
+            self.assertEqual(set(state), set(model.state_dict()))
 
     def test_web_validate_counts_rejects_impossible_visibility(self):
         hand = np.zeros(34, dtype=np.int32)

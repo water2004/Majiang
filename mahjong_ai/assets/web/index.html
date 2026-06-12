@@ -24,7 +24,7 @@
         <div class="modebar">
           <div class="toolbar" role="toolbar" aria-label="Input mode">
             <button class="input-mode active" data-mode="draw" title="从左侧牌库加入手牌 (H)">摸牌</button>
-            <button class="input-mode" data-mode="seen" title="从左侧牌库记录别人弃牌 (D)">别人弃牌</button>
+            <button class="input-mode" data-mode="seen" title="选择别人刚打出的牌 (D)">别人刚打</button>
             <button class="input-mode" data-mode="remove" title="删除点错的牌 (R)">修正</button>
             <button id="undo" title="撤销 (Backspace)">↶</button>
             <button id="clear" title="清空 (Esc)">清空</button>
@@ -37,6 +37,12 @@
               <label for="tileText">快速输入</label>
               <input id="tileText" autocomplete="off" spellcheck="false" placeholder="开局可粘贴：123m456s789p东南西中">
               <button id="applyText" title="提交输入 (Enter)">输入</button>
+            </div>
+            <div class="claim-input">
+              <span>别人刚打</span>
+              <strong id="claimTile">未选择</strong>
+              <button id="commitClaimTile" title="把这张牌记入已见牌">记入已见</button>
+              <button id="clearClaimTile" title="清除别人刚打的牌">清除</button>
             </div>
 
             <div class="summary">
@@ -63,6 +69,7 @@
               <button id="refresh" title="重新计算 (Space)">计算</button>
             </div>
             <div id="bestMove" class="best-move"></div>
+            <div id="claimAdvice" class="best-move claim-advice"></div>
             <ol id="recommendations" class="recommendations"></ol>
             <div id="waits" class="waits"></div>
           </aside>
@@ -72,13 +79,16 @@
       <section id="battleView" class="view battle-view" aria-label="battle mode" hidden>
         <div class="content battle-content">
           <section class="left-pane battle-table-pane">
-            <canvas id="battleBoard" width="1240" height="760" aria-label="mahjong battle canvas"></canvas>
+            <canvas id="battleBoard" width="1240" height="900" aria-label="mahjong battle canvas"></canvas>
           </section>
 
           <aside class="advisor battle-sidebar">
             <div class="advisor-head">
               <h2>对战</h2>
-              <button id="newBattle" title="重开一局 (N)">重开一局</button>
+              <div class="battle-head-actions">
+                <button id="battleHint" title="轮到你操作时显示 AI 推荐">AI建议</button>
+                <button id="newBattle" title="重开一局 (N)">重开一局</button>
+              </div>
             </div>
             <div class="summary battle-summary">
               <div>
@@ -91,6 +101,7 @@
               </div>
             </div>
             <div id="battleMessage" class="best-move battle-message"></div>
+            <div id="battleHintPanel" class="best-move battle-hint"></div>
             <div id="battleActions" class="battle-actions" hidden></div>
             <ol id="battleLog" class="recommendations battle-log"></ol>
           </aside>
@@ -100,6 +111,6 @@
   </main>
 
   <script src="/model_runtime.js?v=20260612-browser-infer2"></script>
-  <script src="/app.js?v=20260613-battle-mode1"></script>
+  <script src="/app.js?v=20260613-reveal-hands3"></script>
 </body>
 </html>

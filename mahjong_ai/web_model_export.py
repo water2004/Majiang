@@ -22,13 +22,20 @@ def _tensor_entry(name, tensor, offset):
     }, array.reshape(-1)
 
 
+def load_model_state_dict(checkpoint_path):
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if isinstance(checkpoint, dict) and "model" in checkpoint and isinstance(checkpoint["model"], dict):
+        return checkpoint["model"]
+    return checkpoint
+
+
 def export_web_model(checkpoint_path, output_dir):
     checkpoint_path = Path(checkpoint_path)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     model = ActionValueNetwork().cpu()
-    state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    state = load_model_state_dict(checkpoint_path)
     model.load_state_dict(state)
     model.eval()
 

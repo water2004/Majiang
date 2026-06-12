@@ -234,7 +234,7 @@ def expected_future_values(model, transitions, device, inference_batch_size=8192
             next_hand[draw_index] += 1
             weight = float(rest[draw_index])
 
-            if draw_index in winning_draws:
+            if ready and draw_index in winning_draws:
                 future_values[transition_index] += weight * WIN_REWARD
                 continue
 
@@ -326,10 +326,6 @@ def expected_future_value_slow(model, hand_after_discard, discard_counts, rest_c
         next_hand = hand_after.copy()
         next_hand[draw_index] += 1
         weight = float(rest[draw_index])
-
-        if check_win_with_melds(to_int_counts(next_hand), 0):
-            weighted_value += weight * WIN_REWARD
-            continue
 
         actions = turn_actions(next_hand, 0, False, int(draw_index))
         if len(actions) == 0:

@@ -1,7 +1,7 @@
 {
   "format": "mahjong-ai-action-value-network",
   "version": 3,
-  "sourceCheckpoint": "artifacts\\web_model_verify_model.pth",
+  "sourceCheckpoint": "artifacts\\checkpoints\\self_play_model.resume.pth",
   "dtype": "float32",
   "totalFloats": 474413,
   "weightsFile": "weights.bin",

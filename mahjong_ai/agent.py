@@ -51,7 +51,7 @@ class MahjongAgent:
     def draw_tile(self, card):
         self.drawn_index = card_to_index(card)
         self.hand.add_card(card)
-        return check_win_with_melds(self.hand.data, self.meld_count)
+        return self.ready and check_win_with_melds(self.hand.data, self.meld_count)
 
     def legal_turn_actions(self):
         return turn_actions(self.hand.data, self.meld_count, self.ready, self.drawn_index)
@@ -60,7 +60,7 @@ class MahjongAgent:
         tile_index = card_to_index(discard_card)
         claimed = self.hand.copy()
         claimed.add_card(discard_card)
-        can_hu = check_win_with_melds(claimed.data, self.meld_count)
+        can_hu = self.ready and check_win_with_melds(claimed.data, self.meld_count)
         return claim_actions(self.hand.data, tile_index, self.meld_count, self.ready, can_hu)
 
     def choose_turn_action(self, visible_counts, epsilon=0.0):

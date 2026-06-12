@@ -702,7 +702,15 @@ fn ready_discard_indices(hand: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     })
 }
 
-fn ready_discard_indices_impl(cache: &mut EvalCache, mut hand_counts: [i32; 34]) -> Vec<usize> {
+fn ready_discard_indices_impl(cache: &mut EvalCache, hand_counts: [i32; 34]) -> Vec<usize> {
+    ready_discard_indices_with_melds_impl(cache, hand_counts, 0)
+}
+
+fn ready_discard_indices_with_melds_impl(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+    meld_count: usize,
+) -> Vec<usize> {
     let mut ready_discards = Vec::with_capacity(14);
     if hand_counts.iter().sum::<i32>() % 3 != 2 {
         return ready_discards;
@@ -713,13 +721,31 @@ fn ready_discard_indices_impl(cache: &mut EvalCache, mut hand_counts: [i32; 34])
             continue;
         }
         hand_counts[discard_index] -= 1;
-        if cache.count_waiting_tiles(hand_counts) > 0 {
+        if has_winning_draw_with_melds(cache, hand_counts, meld_count) {
             ready_discards.push(discard_index);
         }
         hand_counts[discard_index] += 1;
     }
 
     ready_discards
+}
+
+fn has_winning_draw_with_melds(
+    cache: &mut EvalCache,
+    mut hand_counts: [i32; 34],
+    meld_count: usize,
+) -> bool {
+    for draw_index in 0..34 {
+        if hand_counts[draw_index] >= 4 {
+            continue;
+        }
+        hand_counts[draw_index] += 1;
+        if check_win_with_melds_impl(cache, hand_counts, meld_count) {
+            return true;
+        }
+        hand_counts[draw_index] -= 1;
+    }
+    false
 }
 
 #[pyfunction]
@@ -767,8 +793,8 @@ fn turn_action_pairs_impl(
         }
     }
 
-    if meld_count == 0 && hand_counts.iter().sum::<i32>() % 3 == 2 {
-        for tile_index in ready_discard_indices_impl(cache, hand_counts) {
+    if hand_counts.iter().sum::<i32>() % 3 == 2 {
+        for tile_index in ready_discard_indices_with_melds_impl(cache, hand_counts, meld_count) {
             actions.push((ACTION_READY, tile_index as i32));
         }
     }

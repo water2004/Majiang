@@ -151,6 +151,32 @@ h2 {
   margin-bottom: 12px;
 }
 
+.claim-input {
+  display: grid;
+  grid-template-columns: auto minmax(72px, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 6px;
+}
+
+.claim-input span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.claim-input strong {
+  font-size: 18px;
+}
+
+.claim-input button {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
 .quick-input label {
   color: var(--muted);
   font-size: 14px;
@@ -206,7 +232,7 @@ h2 {
 #battleBoard {
   display: block;
   width: 100%;
-  aspect-ratio: 31 / 19;
+  aspect-ratio: 62 / 45;
   border: 1px solid #c9d3cb;
   background: #eef3ef;
   border-radius: 8px;
@@ -224,6 +250,11 @@ h2 {
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.battle-head-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .best-move {
@@ -328,6 +359,35 @@ h2 {
   font-size: 23px;
 }
 
+.claim-advice {
+  border-color: #cfb06a;
+  background: #fffaf0;
+}
+
+.battle-hint {
+  border-color: #93b7a8;
+  background: #f2faf5;
+}
+
+.hint-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.hint-list div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hint-list span {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 .battle-log {
   max-height: min(58vh, 560px);
 }
@@ -349,7 +409,7 @@ h2 {
 }
 
 .battle-log li {
-  grid-template-columns: 58px minmax(0, 1fr);
+  grid-template-columns: 64px minmax(0, 1fr);
   cursor: default;
 }
 

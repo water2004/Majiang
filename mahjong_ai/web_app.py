@@ -104,6 +104,8 @@ class ModelAdvisor:
                 "waitingTiles": 0,
                 "winningDraws": [],
                 "message": "empty hand",
+                "device": str(device),
+                "checkpoint": str(self.checkpoint_path),
             }
 
         states = build_action_states(hand, discards, actions)

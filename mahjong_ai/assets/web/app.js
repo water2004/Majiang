@@ -375,6 +375,8 @@ function drawTable() {
   ctx.fill();
   ctx.fillStyle = "#17211b";
   ctx.font = "700 20px Segoe UI, Microsoft YaHei, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
   ctx.fillText("牌河 / 已见牌", 46, 260);
 }
 
@@ -410,28 +412,40 @@ function drawPalette() {
 }
 
 function drawDiscardRiver() {
-  const tileW = 42;
-  const tileH = 54;
-  const gap = 7;
-  const startX = 54;
-  const startY = 286;
+  const tileW = 52;
+  const tileH = 62;
+  const gap = 10;
+  const columns = 17;
+  const startX = 70;
+  const startY = 288;
+  const visibleDiscards = state.discards
+    .map((count, index) => ({ count, index }))
+    .filter((item) => item.count > 0);
+
   let cursor = 0;
-  for (let index = 0; index < 34; index += 1) {
-    for (let n = 0; n < state.discards[index]; n += 1) {
-      const col = cursor % 22;
-      const row = Math.floor(cursor / 22);
-      const x = startX + col * (tileW + gap);
-      const y = startY + row * (tileH + gap);
-      drawTileFace(x, y, tileW, tileH, index, { small: true });
-      hitBoxes.push({ type: "discard", index, x, y, w: tileW, h: tileH });
-      cursor += 1;
-    }
+  for (const { index, count } of visibleDiscards) {
+    const col = cursor % columns;
+    const row = Math.floor(cursor / columns);
+    const x = startX + col * (tileW + gap);
+    const y = startY + row * (tileH + gap);
+    drawTileFace(x, y, tileW, tileH, index, { small: true });
+
+    ctx.fillStyle = "#17211b";
+    ctx.font = "700 13px Segoe UI, Microsoft YaHei, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(`×${count}`, x + tileW - 6, y + tileH - 7);
+
+    hitBoxes.push({ type: "discard", index, x, y, w: tileW, h: tileH });
+    cursor += 1;
   }
-  if (cursor === 0) {
+
+  if (visibleDiscards.length === 0) {
     ctx.fillStyle = "#66736c";
     ctx.font = "16px Segoe UI, Microsoft YaHei, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("别人打出的牌、你打出的牌都会在这里累计", canvas.width / 2, 350);
+    ctx.textBaseline = "middle";
+    ctx.fillText("还没有已见牌", canvas.width / 2, 354);
   }
 }
 
@@ -447,6 +461,7 @@ function drawHandRack() {
   ctx.fillStyle = "#17211b";
   ctx.font = "700 20px Segoe UI, Microsoft YaHei, sans-serif";
   ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
   ctx.fillText("我的手牌：点击任意手牌直接打出", 32, 540);
 
   for (let slot = 0; slot < state.handTiles.length; slot += 1) {
@@ -463,6 +478,7 @@ function drawHandRack() {
     ctx.fillStyle = "#66736c";
     ctx.font = "16px Segoe UI, Microsoft YaHei, sans-serif";
     ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
     ctx.fillText("先用上方牌库或快速输入录入自己的 13 张手牌", canvas.width / 2, baseY + 48);
   }
 }
@@ -558,20 +574,28 @@ async function loadStatus() {
 function loadInitialStateFromUrl() {
   const params = new URLSearchParams(window.location.search);
   const handText = params.get("hand");
-  if (!handText) return;
-
-  const indices = parseTileText(handText);
-  if (!indices.length) return;
+  const seenText = params.get("seen");
+  if (!handText && !seenText) return;
 
   state.handTiles = [];
   state.discards.fill(0);
-  for (const index of indices) {
+
+  for (const index of parseTileText(handText || "")) {
     if (visibleCount(index) < 4 && state.handTiles.length < 14) {
       state.handTiles.push(index);
     }
   }
+
+  for (const index of parseTileText(seenText || "")) {
+    if (visibleCount(index) < 4) {
+      state.discards[index] += 1;
+    }
+  }
+
   sortHand();
-  scheduleRecommend();
+  if (state.handTiles.length || total(state.discards)) {
+    scheduleRecommend();
+  }
 }
 
 loadInitialStateFromUrl();

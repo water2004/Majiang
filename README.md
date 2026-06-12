@@ -164,6 +164,12 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 .\start_web.ps1 -Open
 ```
 
+Web 界面的推荐推理在浏览器里完成：启动脚本会先把 `artifacts\checkpoints\self_play_model.pth` 导出成 `mahjong_ai\assets\web\model\manifest.json` 和 `weights.bin`，然后前端用纯 JS/CPU 推理。Python 进程只负责静态文件服务，不参与每次推荐计算。训练出新模型后也可以单独导出：
+
+```powershell
+.\export_web_model.ps1 -Checkpoint artifacts\checkpoints\self_play_model.pth
+```
+
 常用操作：
 
 - `H` / `D` / `R`：切换摸牌、别人弃牌、修正模式

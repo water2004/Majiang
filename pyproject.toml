@@ -22,4 +22,4 @@ packages = ["mahjong_ai", "mahjong_ai.training"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-mahjong_ai = ["assets/*.ui", "assets/web/*", "_rules*.pyd"]
+mahjong_ai = ["assets/*.ui", "assets/web/*", "assets/web/model/*", "_rules*.pyd"]

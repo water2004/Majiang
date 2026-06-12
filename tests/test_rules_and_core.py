@@ -1,3 +1,4 @@
+import json
 import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -28,7 +29,8 @@ from mahjong_ai.rules import (
     winning_draw_indices,
 )
 from mahjong_ai.training.self_play import _sample_ready_hand, play_training_games
-from mahjong_ai.web_app import ModelAdvisor, validate_counts
+from mahjong_ai.web_app import validate_counts
+from mahjong_ai.web_model_export import export_web_model
 from tests import reference_rules
 
 
@@ -320,22 +322,18 @@ class RulesAndCoreTest(unittest.TestCase):
             self.assertEqual(load_finished_rates(new_path), [10.0, 20.0])
             self.assertEqual(load_finished_rates(legacy_path), [30.0])
 
-    def test_web_advisor_returns_ranked_recommendations(self):
+    def test_web_model_export_writes_manifest_and_weights(self):
         with TemporaryDirectory() as temp_dir:
             checkpoint = Path(temp_dir) / "model.pth"
             torch.save(DiscardValueNetwork().to(device).state_dict(), checkpoint)
-            advisor = ModelAdvisor(checkpoint)
+            manifest_path, weights_path = export_web_model(checkpoint, Path(temp_dir) / "web_model")
 
-            hand = np.zeros(34, dtype=np.int32)
-            for idx in [0, 1, 2, 3, 4, 5, 18, 18, 19, 20, 27, 28, 29, 31]:
-                hand[idx] += 1
-            discards = np.zeros(34, dtype=np.int32)
-
-            result = advisor.recommend(hand, discards)
-
-            self.assertGreater(len(result["recommendations"]), 0)
-            self.assertEqual(result["recommendations"][0]["rank"], 1)
-            self.assertIn(result["recommendations"][0]["index"], np.flatnonzero(hand > 0))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["format"], "mahjong-ai-discard-value-network")
+            self.assertEqual(manifest["architecture"]["hiddenWidth"], 256)
+            self.assertEqual(manifest["totalFloats"], sum(entry["length"] for entry in manifest["tensors"]))
+            self.assertTrue(weights_path.exists())
+            self.assertEqual(weights_path.stat().st_size, manifest["totalFloats"] * 4)
 
     def test_web_validate_counts_rejects_impossible_visibility(self):
         hand = np.zeros(34, dtype=np.int32)

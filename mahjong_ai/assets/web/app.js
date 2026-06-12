@@ -19,6 +19,7 @@ const state = {
   recommendations: [],
   bestIndex: null,
   bestSlot: null,
+  modelRuntime: null,
   hovered: null,
   pending: false,
 };
@@ -249,24 +250,165 @@ function scheduleRecommend() {
 
 async function requestRecommendation() {
   if (state.pending) return;
+  if (!state.modelRuntime) {
+    statusEl.textContent = "浏览器模型还在加载...";
+    return;
+  }
   state.pending = true;
   statusEl.textContent = "计算中...";
   try {
-    const response = await fetch("/api/recommend", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hand: handCounts(), discards: state.discards }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "recommendation failed");
+    const data = recommendInBrowser(handCounts(), state.discards);
     updateRecommendations(data);
-    statusEl.textContent = data.device ? `模型已就绪 · ${data.device}` : "模型已就绪";
+    statusEl.textContent = "模型已就绪 · 浏览器 CPU";
   } catch (error) {
     statusEl.textContent = error.message;
     updateRecommendations({ recommendations: [] });
   } finally {
     state.pending = false;
   }
+}
+
+function recommendInBrowser(hand, discards) {
+  validateCounts(hand, discards);
+  const actions = [];
+  for (let i = 0; i < 34; i += 1) {
+    if (hand[i] > 0) actions.push(i);
+  }
+
+  if (!actions.length) {
+    return {
+      recommendations: [],
+      waitingTiles: 0,
+      winningDraws: [],
+      inference: "browser-js",
+    };
+  }
+
+  const values = state.modelRuntime.predictActions(hand, discards, actions);
+  const recommendations = actions
+    .map((index, i) => ({
+      index,
+      code: TILE_META[index].code,
+      label: TILE_META[index].text,
+      value: values[i],
+      confidence: scoreToConfidence(values[i]),
+      count: hand[index],
+    }))
+    .sort((a, b) => b.value - a.value)
+    .map((item, i) => ({ ...item, rank: i + 1 }));
+
+  const rest = hand.map((count, index) => Math.max(0, 4 - count - discards[index]));
+  const winningDraws = [];
+  for (let i = 0; i < 34; i += 1) {
+    if (rest[i] <= 0) continue;
+    const candidate = [...hand];
+    candidate[i] += 1;
+    if (isWinningHand(candidate)) {
+      winningDraws.push({
+        index: i,
+        code: TILE_META[i].code,
+        label: TILE_META[i].text,
+        remaining: rest[i],
+      });
+    }
+  }
+
+  return {
+    recommendations,
+    waitingTiles: countImprovingDrawTypes(hand, rest),
+    winningDraws,
+    inference: "browser-js",
+  };
+}
+
+function validateCounts(hand, discards) {
+  for (let i = 0; i < 34; i += 1) {
+    if (hand[i] < 0 || discards[i] < 0) throw new Error("牌数不能为负");
+    if (hand[i] > 4 || discards[i] > 4 || hand[i] + discards[i] > 4) {
+      throw new Error(`${TILE_META[i].text} 的可见数量超过 4 张`);
+    }
+  }
+}
+
+function scoreToConfidence(value) {
+  return 1.0 / (1.0 + Math.exp(-(value - 3.0) * 2.0));
+}
+
+function countImprovingDrawTypes(hand, rest) {
+  if (hand.reduce((sum, count) => sum + count, 0) % 3 !== 1) return 0;
+  let count = 0;
+  for (let i = 0; i < 34; i += 1) {
+    if (rest[i] <= 0 || hand[i] >= 4) continue;
+    const candidate = [...hand];
+    candidate[i] += 1;
+    if (isWinningHand(candidate)) count += 1;
+  }
+  return count;
+}
+
+function isWinningHand(counts) {
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  if (total % 3 !== 2) return false;
+  return isSevenPairs(counts) || isThirteenOrphans(counts) || isStandardWin(counts);
+}
+
+function isSevenPairs(counts) {
+  let pairs = 0;
+  for (const count of counts) {
+    if (count === 2) pairs += 1;
+    else if (count !== 0) return false;
+  }
+  return pairs === 7;
+}
+
+function isThirteenOrphans(counts) {
+  const terminals = [0, 8, 9, 17, 18, 26, 27, 28, 29, 30, 31, 32, 33];
+  let pairFound = false;
+  for (let i = 0; i < 34; i += 1) {
+    const required = terminals.includes(i);
+    if (!required && counts[i] > 0) return false;
+    if (required) {
+      if (counts[i] === 0) return false;
+      if (counts[i] >= 2) pairFound = true;
+    }
+  }
+  return pairFound;
+}
+
+function isStandardWin(counts) {
+  for (let pair = 0; pair < 34; pair += 1) {
+    if (counts[pair] < 2) continue;
+    const remaining = [...counts];
+    remaining[pair] -= 2;
+    if (canFormMelds(remaining)) return true;
+  }
+  return false;
+}
+
+function canFormMelds(counts) {
+  const remaining = [...counts];
+  for (let suit = 0; suit < 3; suit += 1) {
+    const base = suit * 9;
+    for (let i = 0; i < 9; i += 1) {
+      while (remaining[base + i] > 0) {
+        if (remaining[base + i] >= 3) {
+          remaining[base + i] -= 3;
+          continue;
+        }
+        if (i <= 6 && remaining[base + i + 1] > 0 && remaining[base + i + 2] > 0) {
+          remaining[base + i] -= 1;
+          remaining[base + i + 1] -= 1;
+          remaining[base + i + 2] -= 1;
+          continue;
+        }
+        return false;
+      }
+    }
+  }
+  for (let i = 27; i < 34; i += 1) {
+    if (remaining[i] % 3 !== 0) return false;
+  }
+  return true;
 }
 
 function updateRecommendations(data) {
@@ -565,7 +707,15 @@ async function loadStatus() {
   try {
     const response = await fetch("/api/status");
     const data = await response.json();
-    statusEl.textContent = data.ok ? `模型已就绪 · ${data.device}` : "模型不可用";
+    if (!data.modelReady) {
+      throw new Error("浏览器模型未导出，请先运行 export_web_model.ps1");
+    }
+    if (!window.DiscardValueNetworkRuntime) {
+      throw new Error("浏览器模型运行时未加载");
+    }
+    statusEl.textContent = "正在加载浏览器模型...";
+    state.modelRuntime = await window.DiscardValueNetworkRuntime.load(data.manifest);
+    statusEl.textContent = "模型已就绪 · 浏览器 CPU";
   } catch (error) {
     statusEl.textContent = error.message;
   }
@@ -593,12 +743,17 @@ function loadInitialStateFromUrl() {
   }
 
   sortHand();
-  if (state.handTiles.length || total(state.discards)) {
+}
+
+async function initializeApp() {
+  render();
+  updateRecommendations({});
+  await loadStatus();
+  loadInitialStateFromUrl();
+  render();
+  if (state.modelRuntime) {
     scheduleRecommend();
   }
 }
 
-loadInitialStateFromUrl();
-render();
-updateRecommendations({});
-loadStatus();
+initializeApp();

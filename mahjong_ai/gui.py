@@ -3,8 +3,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from mahjong_ai.features import build_action_state
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.features import ACTION_DISCARD, build_action_state
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.rules import card_to_index
 
 try:
@@ -79,7 +79,7 @@ else:
             self._change_tile_count("hand", self.out_hand_edit.text(), delta=-1)
 
         def model_init(self):
-            self.model = DiscardValueNetwork().to(device)
+            self.model = ActionValueNetwork().to(device)
             path = Path(self.model_path.text())
             self.model.load_state_dict(torch.load(path, weights_only=True, map_location=device))
             self.model.eval()
@@ -106,7 +106,7 @@ else:
                 return
 
             states = np.stack(
-                [build_action_state(hand_tiles, discard_tiles, int(action)) for action in actions]
+                [build_action_state(hand_tiles, discard_tiles, ACTION_DISCARD, int(action)) for action in actions]
             )
             input_tensor = torch.as_tensor(states, dtype=torch.float32, device=device)
             with torch.no_grad():

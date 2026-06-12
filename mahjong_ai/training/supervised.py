@@ -9,14 +9,15 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 from mahjong_ai.checkpoints import atomic_torch_save, load_training_state, save_training_state, training_state_path
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.features import ACTION_STATE_SIZE
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, PLOT_DIR, ensure_parent
 from mahjong_ai.rules import generate_supervised_dataset
 
 
 def generate_dataset(data_size, seed):
     flat_states, flat_rewards = generate_supervised_dataset(data_size, seed)
-    states = np.asarray(flat_states, dtype=np.float32).reshape(data_size, 69)
+    states = np.asarray(flat_states, dtype=np.float32).reshape(data_size, ACTION_STATE_SIZE)
     rewards = np.asarray(flat_rewards, dtype=np.float32).reshape(data_size, 1)
     order = np.random.default_rng(seed).permutation(data_size)
     return states[order], rewards[order]
@@ -110,7 +111,7 @@ def main(argv=None):
     )
     plot_path = ensure_parent(args.plot_path)
 
-    model = DiscardValueNetwork().to(device)
+    model = ActionValueNetwork().to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=args.lr,

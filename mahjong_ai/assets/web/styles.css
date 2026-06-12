@@ -67,6 +67,26 @@ button.active {
   padding: 8px 0 14px;
 }
 
+.app-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  background: #f0f4f1;
+  border-radius: 8px;
+}
+
+.app-tab {
+  border-color: transparent;
+  background: transparent;
+}
+
+.app-tab.active {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+
 h1,
 h2,
 p {
@@ -93,6 +113,16 @@ h2 {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.modebar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.view[hidden] {
+  display: none;
 }
 
 .content {
@@ -168,6 +198,15 @@ h2 {
   display: block;
   width: 100%;
   aspect-ratio: 31 / 18;
+  border: 1px solid #c9d3cb;
+  background: #eef3ef;
+  border-radius: 8px;
+}
+
+#battleBoard {
+  display: block;
+  width: 100%;
+  aspect-ratio: 31 / 19;
   border: 1px solid #c9d3cb;
   background: #eef3ef;
   border-radius: 8px;
@@ -260,6 +299,60 @@ h2 {
   line-height: 1.5;
 }
 
+.battle-content {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+
+.battle-table-pane {
+  padding: 14px;
+}
+
+.battle-sidebar {
+  min-height: 320px;
+}
+
+.battle-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.battle-summary strong {
+  font-size: 20px;
+}
+
+.battle-message {
+  min-height: 96px;
+  line-height: 1.45;
+}
+
+.battle-message .tile-name {
+  font-size: 23px;
+}
+
+.battle-log {
+  max-height: min(58vh, 560px);
+}
+
+.battle-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.battle-actions[hidden] {
+  display: none;
+}
+
+.battle-actions button {
+  min-width: 0;
+  font-weight: 700;
+}
+
+.battle-log li {
+  grid-template-columns: 58px minmax(0, 1fr);
+  cursor: default;
+}
+
 @media (max-width: 980px) {
   .app {
     padding: 10px;
@@ -268,6 +361,16 @@ h2 {
   .topbar,
   .content {
     display: block;
+  }
+
+  .topbar {
+    align-items: stretch;
+  }
+
+  .app-tabs,
+  .modebar {
+    justify-content: flex-start;
+    margin-top: 12px;
   }
 
   .toolbar {

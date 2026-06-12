@@ -1,4 +1,4 @@
-class DiscardValueNetworkRuntime {
+class ActionValueNetworkRuntime {
   constructor(manifest, weights) {
     this.manifest = manifest;
     this.buffer = weights;
@@ -27,7 +27,7 @@ class DiscardValueNetworkRuntime {
     if (weights.length !== manifest.totalFloats) {
       throw new Error(`web model weight size mismatch: expected ${manifest.totalFloats}, got ${weights.length}`);
     }
-    return new DiscardValueNetworkRuntime(manifest, weights);
+    return new ActionValueNetworkRuntime(manifest, weights);
   }
 
   tensor(name) {
@@ -36,31 +36,46 @@ class DiscardValueNetworkRuntime {
     return tensor;
   }
 
-  predictActions(handCounts, discardCounts, actions) {
-    return actions.map((action) => this.forwardOne(handCounts, discardCounts, action));
+  predictActions(handCounts, visibleCounts, actions, context = {}) {
+    return actions.map((action) => this.forwardOne(handCounts, visibleCounts, action, context));
   }
 
-  forwardOne(handCounts, discardCounts, action) {
-    const actionIndex = Math.max(0, Math.min(33, Math.round(action)));
-    const embedding = this.tensor("action_embedding.weight").data;
-    const features = new Float32Array(148);
+  forwardOne(handCounts, visibleCounts, action, context = {}) {
+    const normalized = normalizeAction(action);
+    const actionType = clamp(Math.round(normalized[0]), 0, 6);
+    const actionTile = clamp(Math.round(normalized[1]), -1, 33);
+    const tileSlot = actionTile + 1;
+    const phase = clamp(Math.round(Number(context.phase) || 0), 0, 1);
+    const features = new Float32Array(164);
+    let cursor = 0;
 
-    for (let i = 0; i < 12; i += 1) {
-      features[i] = embedding[actionIndex * 12 + i];
-    }
+    cursor = copyEmbedding(features, cursor, this.tensor("action_type_embedding.weight").data, actionType, 8);
+    cursor = copyEmbedding(features, cursor, this.tensor("tile_embedding.weight").data, tileSlot, 12);
+    cursor = copyEmbedding(features, cursor, this.tensor("phase_embedding.weight").data, phase, 4);
+
+    features[cursor++] = clamp(Number(context.meldCount) || 0, 0, 4) / 4.0;
+    features[cursor++] = context.ready ? 1.0 : 0.0;
+    features[cursor++] = (clamp(Number(context.drawnIndex ?? -1), -1, 33) + 1.0) / 34.0;
+    features[cursor++] = (clamp(Number(context.lastDiscard ?? -1), -1, 33) + 1.0) / 34.0;
 
     for (let i = 0; i < 34; i += 1) {
-      const hand = clamp(Number(handCounts[i]) || 0, 0, 4) / 4.0;
-      const discards = clamp(Number(discardCounts[i]) || 0, 0, 4) / 4.0;
-      const visible = clamp(hand + discards, 0, 4) / 4.0;
-      features[12 + i] = hand;
-      features[46 + i] = discards;
-      features[80 + i] = visible;
-      features[114 + i] = 1.0 - visible;
+      features[cursor++] = clamp(Number(handCounts[i]) || 0, 0, 4) / 4.0;
+    }
+    for (let i = 0; i < 34; i += 1) {
+      features[cursor++] = clamp(Number(visibleCounts[i]) || 0, 0, 4) / 4.0;
     }
 
-    const normalized = layerNorm(features, this.tensor("input_norm.weight").data, this.tensor("input_norm.bias").data);
-    let hidden = linear(normalized, this.tensor("input_proj.0.weight"), this.tensor("input_proj.0.bias"));
+    const meldCounts = context.meldCounts || [];
+    for (let i = 0; i < 34; i += 1) {
+      features[cursor++] = clamp(Number(meldCounts[i]) || 0, 0, 4) / 4.0;
+    }
+    for (let i = 0; i < 34; i += 1) {
+      const visible = clamp(Number(visibleCounts[i]) || 0, 0, 4) / 4.0;
+      features[cursor++] = 1.0 - clamp(visible, 0, 1);
+    }
+
+    const normalizedFeatures = layerNorm(features, this.tensor("input_norm.weight").data, this.tensor("input_norm.bias").data);
+    let hidden = linear(normalizedFeatures, this.tensor("input_proj.0.weight"), this.tensor("input_proj.0.bias"));
     hidden = layerNorm(hidden, this.tensor("input_proj.1.weight").data, this.tensor("input_proj.1.bias").data);
     siluInPlace(hidden);
 
@@ -89,6 +104,19 @@ class DiscardValueNetworkRuntime {
     }
     return output;
   }
+}
+
+function normalizeAction(action) {
+  if (Array.isArray(action)) return action;
+  return [0, action];
+}
+
+function copyEmbedding(output, cursor, embedding, row, width) {
+  const offset = row * width;
+  for (let i = 0; i < width; i += 1) {
+    output[cursor + i] = embedding[offset + i];
+  }
+  return cursor + width;
 }
 
 function clamp(value, minValue, maxValue) {
@@ -141,4 +169,4 @@ function siluInPlace(values) {
   return values;
 }
 
-window.DiscardValueNetworkRuntime = DiscardValueNetworkRuntime;
+window.ActionValueNetworkRuntime = ActionValueNetworkRuntime;

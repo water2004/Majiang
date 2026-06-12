@@ -31,7 +31,7 @@ import time
 import numpy as np
 import torch
 
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.training.self_play import play_training_games
 
@@ -56,8 +56,8 @@ random.seed(seed)
 np.random.seed(seed)
 torch.manual_seed(seed)
 
-model = DiscardValueNetwork().to(device)
-target = DiscardValueNetwork().to(device)
+model = ActionValueNetwork().to(device)
+target = ActionValueNetwork().to(device)
 target.load_state_dict(model.state_dict())
 replay = PrioritizedReplayBuffer(capacity=max(2048, games * 256), device=device)
 

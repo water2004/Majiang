@@ -1,58 +1,78 @@
 {
-  "format": "mahjong-ai-discard-value-network",
-  "version": 1,
-  "sourceCheckpoint": "artifacts\\checkpoints\\self_play_model.pth",
+  "format": "mahjong-ai-action-value-network",
+  "version": 3,
+  "sourceCheckpoint": "artifacts\\web_model_verify_model.pth",
   "dtype": "float32",
-  "totalFloats": 470209,
+  "totalFloats": 474413,
   "weightsFile": "weights.bin",
   "architecture": {
-    "inputFeatures": 69,
-    "actionEmbedding": 12,
+    "inputFeatures": 109,
+    "actionTypes": 7,
+    "phases": 2,
+    "tileEmbedding": 12,
     "hiddenWidth": 256,
     "residualBlocks": 3,
     "valueHiddenWidth": 128
   },
   "tensors": [
     {
-      "name": "action_embedding.weight",
+      "name": "action_type_embedding.weight",
       "shape": [
-        34,
-        12
+        7,
+        8
       ],
       "offset": 0,
-      "length": 408
+      "length": 56
+    },
+    {
+      "name": "tile_embedding.weight",
+      "shape": [
+        35,
+        12
+      ],
+      "offset": 56,
+      "length": 420
+    },
+    {
+      "name": "phase_embedding.weight",
+      "shape": [
+        2,
+        4
+      ],
+      "offset": 476,
+      "length": 8
     },
     {
       "name": "input_norm.weight",
       "shape": [
-        148
+        164
       ],
-      "offset": 408,
-      "length": 148
+      "offset": 484,
+      "length": 164
     },
     {
       "name": "input_norm.bias",
       "shape": [
-        148
+        164
       ],
-      "offset": 556,
-      "length": 148
+      "offset": 648,
+      "length": 164
     },
     {
       "name": "input_proj.0.weight",
       "shape": [
         256,
-        148
+        164
       ],
-      "offset": 704,
-      "length": 37888
+      "offset": 812,
+      "length": 41984
     },
     {
       "name": "input_proj.0.bias",
       "shape": [
         256
       ],
-      "offset": 38592,
+      "offset": 42796,
       "length": 256
     },
     {
@@ -60,7 +80,7 @@
       "shape": [
         256
       ],
-      "offset": 38848,
+      "offset": 43052,
       "length": 256
     },
     {
@@ -68,7 +88,7 @@
       "shape": [
         256
       ],
-      "offset": 39104,
+      "offset": 43308,
       "length": 256
     },
     {
@@ -77,7 +97,7 @@
         256,
         256
       ],
-      "offset": 39360,
+      "offset": 43564,
       "length": 65536
     },
     {
@@ -85,7 +105,7 @@
       "shape": [
         256
       ],
-      "offset": 104896,
+      "offset": 109100,
       "length": 256
     },
     {
@@ -93,7 +113,7 @@
       "shape": [
         256
       ],
-      "offset": 105152,
+      "offset": 109356,
       "length": 256
     },
     {
@@ -101,7 +121,7 @@
       "shape": [
         256
       ],
-      "offset": 105408,
+      "offset": 109612,
       "length": 256
     },
     {
@@ -110,7 +130,7 @@
         256,
         256
       ],
-      "offset": 105664,
+      "offset": 109868,
       "length": 65536
     },
     {
@@ -118,7 +138,7 @@
       "shape": [
         256
       ],
-      "offset": 171200,
+      "offset": 175404,
       "length": 256
     },
     {
@@ -126,7 +146,7 @@
       "shape": [
         256
       ],
-      "offset": 171456,
+      "offset": 175660,
       "length": 256
     },
     {
@@ -134,7 +154,7 @@
       "shape": [
         256
       ],
-      "offset": 171712,
+      "offset": 175916,
       "length": 256
     },
     {
@@ -143,7 +163,7 @@
         256,
         256
       ],
-      "offset": 171968,
+      "offset": 176172,
       "length": 65536
     },
     {
@@ -151,7 +171,7 @@
       "shape": [
         256
       ],
-      "offset": 237504,
+      "offset": 241708,
       "length": 256
     },
     {
@@ -159,7 +179,7 @@
       "shape": [
         256
       ],
-      "offset": 237760,
+      "offset": 241964,
       "length": 256
     },
     {
@@ -167,7 +187,7 @@
       "shape": [
         256
       ],
-      "offset": 238016,
+      "offset": 242220,
       "length": 256
     },
     {
@@ -176,7 +196,7 @@
         256,
         256
       ],
-      "offset": 238272,
+      "offset": 242476,
       "length": 65536
     },
     {
@@ -184,7 +204,7 @@
       "shape": [
         256
       ],
-      "offset": 303808,
+      "offset": 308012,
       "length": 256
     },
     {
@@ -192,7 +212,7 @@
       "shape": [
         256
       ],
-      "offset": 304064,
+      "offset": 308268,
       "length": 256
     },
     {
@@ -200,7 +220,7 @@
       "shape": [
         256
       ],
-      "offset": 304320,
+      "offset": 308524,
       "length": 256
     },
     {
@@ -209,7 +229,7 @@
         256,
         256
       ],
-      "offset": 304576,
+      "offset": 308780,
       "length": 65536
     },
     {
@@ -217,7 +237,7 @@
       "shape": [
         256
       ],
-      "offset": 370112,
+      "offset": 374316,
       "length": 256
     },
     {
@@ -225,7 +245,7 @@
       "shape": [
         256
       ],
-      "offset": 370368,
+      "offset": 374572,
       "length": 256
     },
     {
@@ -233,7 +253,7 @@
       "shape": [
         256
       ],
-      "offset": 370624,
+      "offset": 374828,
       "length": 256
     },
     {
@@ -242,7 +262,7 @@
         256,
         256
       ],
-      "offset": 370880,
+      "offset": 375084,
       "length": 65536
     },
     {
@@ -250,7 +270,7 @@
       "shape": [
         256
       ],
-      "offset": 436416,
+      "offset": 440620,
       "length": 256
     },
     {
@@ -258,7 +278,7 @@
       "shape": [
         256
       ],
-      "offset": 436672,
+      "offset": 440876,
       "length": 256
     },
     {
@@ -266,7 +286,7 @@
       "shape": [
         256
       ],
-      "offset": 436928,
+      "offset": 441132,
       "length": 256
     },
     {
@@ -275,7 +295,7 @@
         128,
         256
       ],
-      "offset": 437184,
+      "offset": 441388,
       "length": 32768
     },
     {
@@ -283,7 +303,7 @@
       "shape": [
         128
       ],
-      "offset": 469952,
+      "offset": 474156,
       "length": 128
     },
     {
@@ -292,7 +312,7 @@
         1,
         128
       ],
-      "offset": 470080,
+      "offset": 474284,
       "length": 128
     },
     {
@@ -300,7 +320,7 @@
       "shape": [
         1
       ],
-      "offset": 470208,
+      "offset": 474412,
       "length": 1
     }
   ]

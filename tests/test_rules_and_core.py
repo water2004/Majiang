@@ -9,16 +9,26 @@ import torch
 from mahjong_ai.agent import MahjongAgent
 from mahjong_ai.checkpoints import backup_checkpoint_path, load_training_state, save_training_state
 from mahjong_ai.features import (
+    ACTION_DISCARD,
+    ACTION_AN_GANG,
+    ACTION_HU,
+    ACTION_MING_GANG,
+    ACTION_PASS,
+    ACTION_PENG,
+    ACTION_READY,
+    ACTION_STATE_SIZE,
     build_action_state,
     expected_future_value_slow,
     expected_future_values,
+    turn_actions,
 )
 from mahjong_ai.game import TileCounter, TileWall
 from mahjong_ai.monitor import load_finished_rates
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.rules import (
     check_win,
+    check_win_with_melds,
     count_waiting_tiles,
     discard_reward_for_action,
     discard_rewards_for_actions,
@@ -26,9 +36,11 @@ from mahjong_ai.rules import (
     generate_supervised_dataset,
     hand_potential,
     index_to_card,
+    ready_discard_indices,
     winning_draw_indices,
+    winning_draw_indices_with_melds,
 )
-from mahjong_ai.training.self_play import _sample_ready_hand, play_training_games
+from mahjong_ai.training.self_play import PendingDecision, TrainingGameState, _apply_discard_and_claims, _sample_ready_hand, play_training_games
 from mahjong_ai.web_app import validate_counts
 from mahjong_ai.web_model_export import export_web_model
 from tests import reference_rules
@@ -49,6 +61,18 @@ class RulesAndCoreTest(unittest.TestCase):
         for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18]:
             waiting[idx] += 1
         self.assertEqual(count_waiting_tiles(waiting), 1)
+
+    def test_open_meld_win_checks_remaining_concealed_shape(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 1, 2, 18, 18]:
+            hand[idx] += 1
+
+        self.assertTrue(check_win_with_melds(hand, meld_count=3))
+
+        waiting = hand.copy()
+        waiting[18] -= 1
+        rest = np.full(34, 4, dtype=np.int32) - waiting
+        self.assertEqual(winning_draw_indices_with_melds(waiting, rest, meld_count=3), [18])
 
     def test_hand_potential_matches_python_reference(self):
         hand = np.zeros(34, dtype=np.int32)
@@ -144,17 +168,47 @@ class RulesAndCoreTest(unittest.TestCase):
             self.assertAlmostEqual(rewards[int(discard_index)], single_reward)
             self.assertAlmostEqual(single_reward, reference_rules.discard_reward(hand, after))
 
+    def test_ready_discard_indices_match_waiting_count_filter(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 0, 1, 2, 3, 4, 5, 6, 7, 18, 18, 19, 20, 31]:
+            hand[idx] += 1
+
+        expected = []
+        for discard_index in np.flatnonzero(hand > 0):
+            after = hand.copy()
+            after[discard_index] -= 1
+            if count_waiting_tiles(after) > 0:
+                expected.append(int(discard_index))
+
+        self.assertEqual(ready_discard_indices(hand), expected)
+
+    def test_turn_actions_include_discards_ready_and_kong(self):
+        hand = np.zeros(34, dtype=np.int32)
+        for idx in [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 18, 18, 18]:
+            hand[idx] += 1
+
+        actions = turn_actions(hand, meld_count=0, ready=False, drawn_index=18)
+        discard_tiles = {tile for action_type, tile in actions if action_type == ACTION_DISCARD}
+        ready_tiles = {tile for action_type, tile in actions if action_type == ACTION_READY}
+        self.assertEqual(discard_tiles, set(np.flatnonzero(hand > 0).astype(int)))
+        self.assertIn((ACTION_AN_GANG, 0), actions)
+        for tile in ready_tiles:
+            after = hand.copy()
+            after[tile] -= 1
+            self.assertGreater(count_waiting_tiles(after), 0)
+
     def test_rust_supervised_dataset_uses_candidate_rewards(self):
         flat_states, flat_rewards = generate_supervised_dataset(64, 2026)
-        states = np.asarray(flat_states, dtype=np.float32).reshape(64, 69)
+        states = np.asarray(flat_states, dtype=np.float32).reshape(64, ACTION_STATE_SIZE)
         rewards = np.asarray(flat_rewards, dtype=np.float32)
 
-        self.assertEqual(states.shape, (64, 69))
+        self.assertEqual(states.shape, (64, ACTION_STATE_SIZE))
         self.assertEqual(rewards.shape, (64,))
         for state, reward in zip(states, rewards):
-            action = int(state[0])
-            hand = state[1:35].astype(np.int32)
-            discards = state[35:69]
+            self.assertEqual(int(state[0]), ACTION_DISCARD)
+            action = int(state[1])
+            hand = state[7:41].astype(np.int32)
+            discards = state[41:75]
             self.assertTrue(np.all(discards == 0))
             self.assertGreater(hand[action], 0)
             candidate_rewards = dict(discard_reward_candidates(hand))
@@ -167,26 +221,73 @@ class RulesAndCoreTest(unittest.TestCase):
         self.assertEqual(int(wall.rest.data.sum()), 136 - 13)
 
     def test_model_and_agent_choose_available_action(self):
-        model = DiscardValueNetwork().to(device)
+        model = ActionValueNetwork().to(device)
         agent = MahjongAgent()
         agent.update_model(model)
         for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20, 21]:
             agent.hand.add_card(index_to_card(idx))
 
-        action, value = agent.get_best_action(agent.hand, np.zeros(34, dtype=np.int32))
-        self.assertIn(action, agent.hand.get_available_cards())
+        action, value = agent.choose_turn_action(np.zeros(34, dtype=np.int32))
+        self.assertIn(action, agent.legal_turn_actions())
         self.assertIsInstance(value, float)
+
+    def test_ready_agent_can_only_discard_drawn_tile(self):
+        agent = MahjongAgent()
+        for idx in [0, 1, 2, 3, 4, 5, 6, 7, 8, 18, 18, 19, 20]:
+            agent.hand.add_card(index_to_card(idx))
+        agent.ready = True
+        agent.draw_tile(index_to_card(21))
+
+        self.assertEqual(agent.legal_turn_actions(), [(ACTION_DISCARD, 21)])
+
+    def test_agent_can_peng_and_immediately_discards(self):
+        model = ActionValueNetwork().to(device)
+        agent = MahjongAgent()
+        agent.update_model(model)
+        for idx in [0, 0, 1, 2, 3, 4, 5, 6, 7, 18, 18, 19, 20]:
+            agent.hand.add_card(index_to_card(idx))
+
+        actions = agent.legal_claim_actions(index_to_card(0))
+        self.assertIn((ACTION_PASS, -1), actions)
+        self.assertIn((ACTION_PENG, 0), actions)
+        claim = agent.apply_claim_action((ACTION_PENG, 0), index_to_card(0), np.zeros(34, dtype=np.int32))
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim["type"], "peng")
+        self.assertEqual(agent.meld_count, 1)
+        self.assertLessEqual(int(agent.hand.data.sum()), 11)
+
+    def test_discard_claim_prefers_hu_over_peng(self):
+        model = ActionValueNetwork().to(device)
+        peng_agent = MahjongAgent()
+        hu_agent = MahjongAgent()
+        peng_agent.update_model(model)
+        hu_agent.update_model(model)
+        for idx in [0, 0, 2, 3, 4, 5, 6, 7, 18, 18, 19, 20, 31]:
+            peng_agent.hand.add_card(index_to_card(idx))
+        for idx in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 18]:
+            hu_agent.hand.add_card(index_to_card(idx))
+
+        peng_actions = peng_agent.legal_claim_actions(index_to_card(0))
+        hu_actions = hu_agent.legal_claim_actions(index_to_card(0))
+        self.assertIn((ACTION_PENG, 0), peng_actions)
+        self.assertIn((ACTION_HU, 0), hu_actions)
+        claims = [
+            (1, (ACTION_PENG, 0)),
+            (2, (ACTION_HU, 0)),
+        ]
+        claims.sort(key=lambda item: {ACTION_HU: 3, ACTION_MING_GANG: 2, ACTION_PENG: 1}[item[1][0]], reverse=True)
+        self.assertEqual(claims[0], (2, (ACTION_HU, 0)))
 
     def test_state_shape(self):
         hand = TileCounter()
         hand.add_card("w1")
-        state = build_action_state(hand.data, np.zeros(34, dtype=np.int32), "w1")
-        self.assertEqual(state.shape, (69,))
-        output = DiscardValueNetwork()(torch.as_tensor(state, dtype=torch.float32).unsqueeze(0))
+        state = build_action_state(hand.data, np.zeros(34, dtype=np.int32), ACTION_DISCARD, 0)
+        self.assertEqual(state.shape, (ACTION_STATE_SIZE,))
+        output = ActionValueNetwork()(torch.as_tensor(state, dtype=torch.float32).unsqueeze(0))
         self.assertEqual(tuple(output.shape), (1, 1))
 
     def test_batch_future_value_matches_reference(self):
-        model = DiscardValueNetwork().to(device)
+        model = ActionValueNetwork().to(device)
         hand = np.zeros(34, dtype=np.int32)
         for idx in [0, 1, 2, 3, 4, 5, 6, 7, 18, 18, 19, 20, 21]:
             hand[idx] += 1
@@ -199,7 +300,7 @@ class RulesAndCoreTest(unittest.TestCase):
 
     def test_replay_buffer_add_many_wraps_capacity(self):
         replay = PrioritizedReplayBuffer(capacity=3, device=torch.device("cpu"))
-        inputs = np.zeros((5, 69), dtype=np.float32)
+        inputs = np.zeros((5, ACTION_STATE_SIZE), dtype=np.float32)
         inputs[:, 0] = np.arange(5, dtype=np.float32)
         targets = np.arange(5, dtype=np.float32)
         replay.add_many(inputs, targets, errors=targets + 1)
@@ -210,7 +311,7 @@ class RulesAndCoreTest(unittest.TestCase):
 
     def test_replay_buffer_state_round_trips(self):
         replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
-        inputs = np.zeros((4, 69), dtype=np.float32)
+        inputs = np.zeros((4, ACTION_STATE_SIZE), dtype=np.float32)
         inputs[:, 0] = np.arange(4, dtype=np.float32)
         targets = np.arange(4, dtype=np.float32) * 0.5
         replay.add_many(inputs, targets, errors=targets + 1)
@@ -227,7 +328,7 @@ class RulesAndCoreTest(unittest.TestCase):
 
     def test_replay_buffer_state_loads_into_larger_capacity(self):
         replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
-        inputs = np.zeros((5, 69), dtype=np.float32)
+        inputs = np.zeros((5, ACTION_STATE_SIZE), dtype=np.float32)
         inputs[:, 0] = np.arange(5, dtype=np.float32)
         targets = np.arange(5, dtype=np.float32)
         replay.add_many(inputs, targets, errors=targets + 1)
@@ -242,7 +343,7 @@ class RulesAndCoreTest(unittest.TestCase):
 
     def test_replay_buffer_state_rejects_too_small_capacity(self):
         replay = PrioritizedReplayBuffer(capacity=5, device=torch.device("cpu"))
-        replay.add_many(np.zeros((5, 69), dtype=np.float32), np.zeros(5, dtype=np.float32))
+        replay.add_many(np.zeros((5, ACTION_STATE_SIZE), dtype=np.float32), np.zeros(5, dtype=np.float32))
 
         restored = PrioritizedReplayBuffer(capacity=3, device=torch.device("cpu"))
         with self.assertRaisesRegex(ValueError, "exceeds current capacity"):
@@ -269,8 +370,8 @@ class RulesAndCoreTest(unittest.TestCase):
             self.assertEqual(load_training_state(checkpoint, map_location="cpu")["value"], 7)
 
     def test_parallel_self_play_writes_replay_entries(self):
-        model = DiscardValueNetwork().to(device)
-        target = DiscardValueNetwork().to(device)
+        model = ActionValueNetwork().to(device)
+        target = ActionValueNetwork().to(device)
         target.load_state_dict(model.state_dict())
         replay = PrioritizedReplayBuffer(capacity=512, device=device)
 
@@ -294,8 +395,8 @@ class RulesAndCoreTest(unittest.TestCase):
         self.assertGreater(count_waiting_tiles(ready_hand), 0)
         self.assertTrue(winning_draw_indices(ready_hand, rest - ready_hand))
 
-        model = DiscardValueNetwork().to(device)
-        target = DiscardValueNetwork().to(device)
+        model = ActionValueNetwork().to(device)
+        target = ActionValueNetwork().to(device)
         target.load_state_dict(model.state_dict())
         replay = PrioritizedReplayBuffer(capacity=1024, device=device)
         finished_games = play_training_games(
@@ -325,11 +426,11 @@ class RulesAndCoreTest(unittest.TestCase):
     def test_web_model_export_writes_manifest_and_weights(self):
         with TemporaryDirectory() as temp_dir:
             checkpoint = Path(temp_dir) / "model.pth"
-            torch.save(DiscardValueNetwork().to(device).state_dict(), checkpoint)
+            torch.save(ActionValueNetwork().to(device).state_dict(), checkpoint)
             manifest_path, weights_path = export_web_model(checkpoint, Path(temp_dir) / "web_model")
 
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            self.assertEqual(manifest["format"], "mahjong-ai-discard-value-network")
+            self.assertEqual(manifest["format"], "mahjong-ai-action-value-network")
             self.assertEqual(manifest["architecture"]["hiddenWidth"], 256)
             self.assertEqual(manifest["totalFloats"], sum(entry["length"] for entry in manifest["tensors"]))
             self.assertTrue(weights_path.exists())

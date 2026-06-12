@@ -15,7 +15,7 @@ vm.runInContext(runtimeCode, context);
 const manifest = JSON.parse(fs.readFileSync("mahjong_ai/assets/web/model/manifest.json", "utf8"));
 const weightsBuffer = fs.readFileSync("mahjong_ai/assets/web/model/weights.bin");
 const weights = new Float32Array(weightsBuffer.buffer, weightsBuffer.byteOffset, weightsBuffer.byteLength / 4);
-const runtime = new context.window.DiscardValueNetworkRuntime(manifest, weights);
+const runtime = new context.window.ActionValueNetworkRuntime(manifest, weights);
 
 const inputPath = process.argv[2];
 const payload = JSON.parse(fs.readFileSync(inputPath, "utf8"));

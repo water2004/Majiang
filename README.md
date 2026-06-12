@@ -7,9 +7,9 @@
 ```text
 mahjong_ai/
   agent.py                 # AI 玩家策略封装
-  features.py              # 69 维状态、奖励、未来价值估计
+  features.py              # 统一动作状态、奖励、未来价值估计
   game.py                  # 牌计数器和牌墙
-  model.py                 # DiscardValueNetwork 模型
+  model.py                 # ActionValueNetwork 模型
   replay.py                # 优先经验回放
   rules.py                 # Rust 规则扩展的统一 Python 接口
   _rules.pyd               # PyO3 abi3 规则热路径扩展
@@ -121,6 +121,8 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 ```
 
 训练会同时保存普通模型权重和完整训练状态。普通权重如 `self_play_model.pth` 仍用于评估和 GUI；完整训练状态默认保存为同目录的 `self_play_model.resume.pth`，里面包含模型、target net、optimizer、scheduler、replay buffer、历史曲线和随机数状态。中断后继续自博弈：
+
+当前模型状态已经包含副露数、听牌锁手和本轮摸牌上下文，旧版 69 维 checkpoint 不能继续加载；升级后需要重新跑监督预训练/自博弈生成新的 `base_model.pth` 和 `self_play_model.pth`。
 
 ```powershell
 .\train_self_play.ps1 -Epochs 2000 -ResumeFrom artifacts\checkpoints\self_play_model.resume.pth

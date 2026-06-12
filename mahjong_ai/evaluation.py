@@ -6,8 +6,9 @@ import torch
 from tqdm import tqdm
 
 from mahjong_ai.agent import MahjongAgent
+from mahjong_ai.features import ACTION_AN_GANG, ACTION_DISCARD, ACTION_HU, ACTION_MING_GANG, ACTION_PASS, ACTION_PENG, ACTION_READY
 from mahjong_ai.game import TileWall
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR
 
 
@@ -32,23 +33,57 @@ def play_evaluation_game(models):
         if players[current_player].draw_tile(card):
             winner = current_player
         else:
-            action, _ = players[current_player].choose_and_discard(wall.discarded.data)
+            player = players[current_player]
+            action, _ = player.choose_turn_action(wall.discarded.data)
+            if action is None:
+                break
+            if action[0] == ACTION_AN_GANG:
+                result = player.apply_turn_action(action)
+                wall.discarded.data[result["tile"]] += 4
+                continue
+
+            discarded = player.apply_turn_action(action)
             claimed = False
+            claims = []
 
             for offset in range(1, 4):
                 opponent_index = (current_player + offset) % 4
-                claim = players[opponent_index].claim_discard(action, wall.discarded.data)
-                if claim == "hu":
+                claim_action, _ = players[opponent_index].choose_claim_action(discarded, wall.discarded.data)
+                if claim_action and claim_action[0] != ACTION_PASS:
+                    claims.append((opponent_index, claim_action))
+
+            for opponent_index, claim_action in claims:
+                if claim_action[0] == ACTION_HU:
+                    players[opponent_index].apply_claim_action(claim_action, discarded, wall.discarded.data)
                     winner = opponent_index
                     claimed = True
                     break
 
+            for opponent_index, claim_action in claims:
+                if claimed:
+                    break
+                if claim_action[0] == ACTION_MING_GANG:
+                    players[opponent_index].apply_claim_action(claim_action, discarded, wall.discarded.data)
+                    wall.discarded.data[players[opponent_index].melds[-1][1]] += 4
+                    current_player = opponent_index
+                    claimed = True
+                    break
+                if claim_action[0] == ACTION_PENG:
+                    applied_claim = players[opponent_index].apply_claim_action(claim_action, discarded, wall.discarded.data)
+                    action_index = players[opponent_index].melds[-1][1]
+                    wall.discarded.data[action_index] += 3
+                    if applied_claim and "discard" in applied_claim:
+                        wall.discarded.add_card(applied_claim["discard"])
+                    current_player = (opponent_index + 1) % 4
+                    claimed = True
+                    break
+
             if not claimed:
-                wall.discarded.add_card(action)
+                wall.discarded.add_card(discarded)
+                current_player = (current_player + 1) % 4
 
         if winner is not None:
             break
-        current_player = (current_player + 1) % 4
 
     return winner
 
@@ -58,7 +93,7 @@ def load_model(path):
     if not path.exists():
         raise FileNotFoundError(f"checkpoint not found: {path}")
 
-    model = DiscardValueNetwork().to(device)
+    model = ActionValueNetwork().to(device)
     model.load_state_dict(torch.load(path, map_location=device, weights_only=True))
     model.eval()
     return model

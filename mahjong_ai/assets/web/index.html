@@ -14,55 +14,92 @@
           <h1>Mahjong AI</h1>
           <p id="status">正在加载模型...</p>
         </div>
-        <div class="toolbar" role="toolbar" aria-label="Input mode">
-          <button class="mode active" data-mode="draw" title="从左侧牌库加入手牌 (H)">摸牌</button>
-          <button class="mode" data-mode="seen" title="从左侧牌库记录别人弃牌 (D)">别人弃牌</button>
-          <button class="mode" data-mode="remove" title="删除点错的牌 (R)">修正</button>
-          <button id="undo" title="撤销 (Backspace)">↶</button>
-          <button id="clear" title="清空 (Esc)">清空</button>
+        <div class="app-tabs" role="tablist" aria-label="页面模式">
+          <button class="app-tab active" data-app-mode="assistant" role="tab" aria-selected="true">助手模式</button>
+          <button class="app-tab" data-app-mode="battle" role="tab" aria-selected="false">对战模式</button>
         </div>
       </header>
 
-      <div class="content">
-        <section class="left-pane">
-          <div class="quick-input">
-            <label for="tileText">快速输入</label>
-            <input id="tileText" autocomplete="off" spellcheck="false" placeholder="开局可粘贴：123m456s789p东南西中">
-            <button id="applyText" title="提交输入 (Enter)">输入</button>
+      <section id="assistantView" class="view active" aria-label="assistant mode">
+        <div class="modebar">
+          <div class="toolbar" role="toolbar" aria-label="Input mode">
+            <button class="input-mode active" data-mode="draw" title="从左侧牌库加入手牌 (H)">摸牌</button>
+            <button class="input-mode" data-mode="seen" title="从左侧牌库记录别人弃牌 (D)">别人弃牌</button>
+            <button class="input-mode" data-mode="remove" title="删除点错的牌 (R)">修正</button>
+            <button id="undo" title="撤销 (Backspace)">↶</button>
+            <button id="clear" title="清空 (Esc)">清空</button>
           </div>
+        </div>
 
-          <div class="summary">
-            <div>
-              <span>手牌</span>
-              <strong id="handTotal">0</strong>
+        <div class="content">
+          <section class="left-pane">
+            <div class="quick-input">
+              <label for="tileText">快速输入</label>
+              <input id="tileText" autocomplete="off" spellcheck="false" placeholder="开局可粘贴：123m456s789p东南西中">
+              <button id="applyText" title="提交输入 (Enter)">输入</button>
             </div>
-            <div>
-              <span>弃牌</span>
-              <strong id="discardTotal">0</strong>
-            </div>
-            <div>
-              <span>听牌</span>
-              <strong id="waitingTotal">-</strong>
-            </div>
-          </div>
 
-          <canvas id="board" width="1240" height="720" aria-label="mahjong table canvas"></canvas>
-        </section>
+            <div class="summary">
+              <div>
+                <span>手牌</span>
+                <strong id="handTotal">0</strong>
+              </div>
+              <div>
+                <span>弃牌</span>
+                <strong id="discardTotal">0</strong>
+              </div>
+              <div>
+                <span>听牌</span>
+                <strong id="waitingTotal">-</strong>
+              </div>
+            </div>
 
-        <aside class="advisor">
-          <div class="advisor-head">
-            <h2>推荐弃牌</h2>
-            <button id="refresh" title="重新计算 (Space)">计算</button>
-          </div>
-          <div id="bestMove" class="best-move"></div>
-          <ol id="recommendations" class="recommendations"></ol>
-          <div id="waits" class="waits"></div>
-        </aside>
-      </div>
+            <canvas id="board" width="1240" height="720" aria-label="mahjong table canvas"></canvas>
+          </section>
+
+          <aside class="advisor">
+            <div class="advisor-head">
+              <h2>推荐弃牌</h2>
+              <button id="refresh" title="重新计算 (Space)">计算</button>
+            </div>
+            <div id="bestMove" class="best-move"></div>
+            <ol id="recommendations" class="recommendations"></ol>
+            <div id="waits" class="waits"></div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="battleView" class="view battle-view" aria-label="battle mode" hidden>
+        <div class="content battle-content">
+          <section class="left-pane battle-table-pane">
+            <canvas id="battleBoard" width="1240" height="760" aria-label="mahjong battle canvas"></canvas>
+          </section>
+
+          <aside class="advisor battle-sidebar">
+            <div class="advisor-head">
+              <h2>对战</h2>
+              <button id="newBattle" title="重开一局 (N)">重开一局</button>
+            </div>
+            <div class="summary battle-summary">
+              <div>
+                <span>牌墙</span>
+                <strong id="battleWall">0</strong>
+              </div>
+              <div>
+                <span>当前</span>
+                <strong id="battleTurn">-</strong>
+              </div>
+            </div>
+            <div id="battleMessage" class="best-move battle-message"></div>
+            <div id="battleActions" class="battle-actions" hidden></div>
+            <ol id="battleLog" class="recommendations battle-log"></ol>
+          </aside>
+        </div>
+      </section>
     </section>
   </main>
 
   <script src="/model_runtime.js?v=20260612-browser-infer2"></script>
-  <script src="/app.js?v=20260612-browser-infer2"></script>
+  <script src="/app.js?v=20260613-battle-mode1"></script>
 </body>
 </html>

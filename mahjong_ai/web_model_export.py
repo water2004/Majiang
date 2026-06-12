@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from mahjong_ai.model import DiscardValueNetwork
+from mahjong_ai.model import ActionValueNetwork
 from mahjong_ai.paths import CHECKPOINT_DIR
 
 
@@ -27,7 +27,7 @@ def export_web_model(checkpoint_path, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    model = DiscardValueNetwork().cpu()
+    model = ActionValueNetwork().cpu()
     state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     model.load_state_dict(state)
     model.eval()
@@ -53,15 +53,17 @@ def export_web_model(checkpoint_path, output_dir):
         source_checkpoint = str(checkpoint_path)
 
     manifest = {
-        "format": "mahjong-ai-discard-value-network",
-        "version": 1,
+        "format": "mahjong-ai-action-value-network",
+        "version": 3,
         "sourceCheckpoint": source_checkpoint,
         "dtype": "float32",
         "totalFloats": int(weights.size),
         "weightsFile": weights_path.name,
         "architecture": {
-            "inputFeatures": 69,
-            "actionEmbedding": 12,
+            "inputFeatures": 109,
+            "actionTypes": 7,
+            "phases": 2,
+            "tileEmbedding": 12,
             "hiddenWidth": 256,
             "residualBlocks": 3,
             "valueHiddenWidth": 128,

@@ -4,15 +4,15 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from mahjong_ai.features import build_action_states
-from mahjong_ai.model import DiscardValueNetwork, device
-from mahjong_ai.paths import CHECKPOINT_DIR
+from mahjong_ai.features import ACTION_DISCARD, build_action_states
+from mahjong_ai.model import ActionValueNetwork, device
 
 
 def main():
-    checkpoint = CHECKPOINT_DIR / "self_play_model.pth"
-    model = DiscardValueNetwork().to(device)
-    model.load_state_dict(torch.load(checkpoint, map_location=device, weights_only=True))
+    checkpoint = Path("artifacts") / "web_model_verify_model.pth"
+    model = ActionValueNetwork().to(device)
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), checkpoint)
     model.eval()
 
     hand = np.zeros(34, dtype=np.float32)
@@ -23,7 +23,8 @@ def main():
     for idx in [4, 4, 5, 6, 9, 9, 10, 27]:
         discards[idx] += 1
 
-    actions = np.flatnonzero(hand > 0).astype(np.int64)
+    action_tiles = np.flatnonzero(hand > 0).astype(np.int64)
+    actions = [(ACTION_DISCARD, int(index)) for index in action_tiles]
     states = build_action_states(hand, discards, actions)
     with torch.no_grad():
         expected = (
@@ -38,7 +39,7 @@ def main():
     payload = {
         "hand": hand.astype(int).tolist(),
         "discards": discards.astype(int).tolist(),
-        "actions": actions.astype(int).tolist(),
+        "actions": [[int(action_type), int(tile)] for action_type, tile in actions],
         "expected": expected,
     }
     output_path = Path("artifacts") / "web_model_verify_payload.json"

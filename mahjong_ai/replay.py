@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from mahjong_ai.features import MAX_TARGET_VALUE
+from mahjong_ai.features import ACTION_STATE_SIZE, MAX_TARGET_VALUE
 
 
 class PrioritizedReplayBuffer:
@@ -12,7 +12,7 @@ class PrioritizedReplayBuffer:
         self.alpha = alpha
         self.beta = beta
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.inputs = torch.zeros((self.capacity, 69), dtype=torch.float32, device=self.device)
+        self.inputs = torch.zeros((self.capacity, ACTION_STATE_SIZE), dtype=torch.float32, device=self.device)
         self.targets = torch.zeros(self.capacity, dtype=torch.float32, device=self.device)
         self.priorities = torch.zeros(self.capacity, dtype=torch.float32, device=self.device)
         self.size = 0

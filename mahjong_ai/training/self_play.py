@@ -13,19 +13,27 @@ from tqdm import tqdm
 from mahjong_ai.agent import MahjongAgent
 from mahjong_ai.checkpoints import atomic_torch_save, load_training_state, save_training_state, training_state_path
 from mahjong_ai.features import (
+    ACTION_AN_GANG,
+    ACTION_DISCARD,
+    ACTION_HU,
+    ACTION_MING_GANG,
+    ACTION_PASS,
+    ACTION_PENG,
+    ACTION_READY,
     LOSE_PENALTY,
+    PHASE_CLAIM,
     WIN_REWARD,
+    action_rewards_for_actions,
     build_action_state,
     build_action_states,
-    discard_rewards_for_actions,
     expected_future_values,
     predict_state_values,
 )
 from mahjong_ai.game import TileWall
-from mahjong_ai.model import DiscardValueNetwork, device
+from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.paths import CHECKPOINT_DIR, LOG_DIR, PLOT_DIR, ensure_parent
 from mahjong_ai.replay import PrioritizedReplayBuffer
-from mahjong_ai.rules import count_waiting_tiles, index_to_card, winning_draw_indices
+from mahjong_ai.rules import card_to_index, count_waiting_tiles, index_to_card, winning_draw_indices
 
 
 @dataclass
@@ -44,21 +52,51 @@ class PendingDecision:
     player_index: int
     hand_before: np.ndarray
     discards_before: np.ndarray
-    action_indices: np.ndarray
+    actions: list[tuple[int, int]]
+    meld_count: int
+    ready: bool
+    drawn_index: int
     value_span: tuple[int, int] | None = None
-    chosen_action: int | None = None
+    chosen_action: tuple[int, int] | None = None
 
 
 @dataclass
 class PendingTransition:
     state: np.ndarray
     hand_before: np.ndarray
-    action_index: int
+    action: tuple[int, int]
     hand_after: np.ndarray
     next_discards: np.ndarray
     rest_counts: np.ndarray
+    meld_count: int = 0
+    ready: bool = False
+    terminal_win: bool = False
     terminal_loss: bool = False
     winner_last_decision: np.ndarray | None = None
+
+
+@dataclass
+class PendingClaimSpec:
+    opponent_index: int
+    opponent: MahjongAgent
+    actions: list[tuple[int, int]]
+    states: np.ndarray
+    start: int = 0
+    end: int = 0
+
+
+@dataclass
+class PendingTurnResolution:
+    game: TrainingGameState
+    player: MahjongAgent
+    decision: PendingDecision
+    state: np.ndarray
+    action: tuple[int, int]
+    action_card: str
+    hand_after: np.ndarray
+    next_discards: np.ndarray
+    claim_specs: list[PendingClaimSpec]
+    claims: list[tuple[int, tuple[int, int], np.ndarray, np.ndarray, int, bool]]
 
 
 SEQUENCE_STARTS = tuple(range(0, 7)) + tuple(range(9, 16)) + tuple(range(18, 25))
@@ -142,8 +180,8 @@ def play_training_games(
                 )
                 continue
 
-            action_indices = player.hand.get_available_indices()
-            if len(action_indices) == 0:
+            actions = player.legal_turn_actions()
+            if len(actions) == 0:
                 game.done = True
                 continue
 
@@ -152,20 +190,27 @@ def play_training_games(
                 player_index=game.current_player,
                 hand_before=player.hand.data.copy(),
                 discards_before=game.wall.discarded.data.copy(),
-                action_indices=action_indices,
+                actions=actions,
+                meld_count=player.meld_count,
+                ready=player.ready,
+                drawn_index=player.drawn_index,
             )
 
             if random.random() < epsilon:
-                decision.chosen_action = int(np.random.choice(action_indices))
+                decision.chosen_action = actions[np.random.randint(len(actions))]
             else:
                 states = build_action_states(
                     decision.hand_before,
                     decision.discards_before,
-                    action_indices,
+                    actions,
+                    meld_count=player.meld_count,
+                    ready=player.ready,
+                    drawn_index=player.drawn_index,
+                    meld_counts=player.meld_tile_counts,
                 )
                 exploit_state_batches.append(states)
-                decision.value_span = (cursor, cursor + len(action_indices))
-                cursor += len(action_indices)
+                decision.value_span = (cursor, cursor + len(actions))
+                cursor += len(actions)
 
             decisions.append(decision)
 
@@ -180,29 +225,33 @@ def play_training_games(
                 if decision.chosen_action is None:
                     start, end = decision.value_span
                     local_values = values[start:end]
-                    decision.chosen_action = int(decision.action_indices[int(np.argmax(local_values))])
+                    decision.chosen_action = decision.actions[int(np.argmax(local_values))]
 
-        for decision in decisions:
-            was_done = decision.game.done
-            transition = _apply_discard_and_claims(decision)
-            if not was_done and decision.game.done and decision.game.winner is not None:
-                finished_games += 1
-            if transition is not None:
-                transitions.append(transition)
+        resolved_transitions, newly_finished = _apply_decisions_with_batched_claims(decisions)
+        finished_games += newly_finished
+        transitions.extend(resolved_transitions)
 
     if transitions:
-        rewards = discard_rewards_for_actions(
+        rewards = action_rewards_for_actions(
             [transition.hand_before for transition in transitions],
-            [transition.action_index for transition in transitions],
+            [transition.action for transition in transitions],
         )
 
         non_terminal_transitions = [
-            transition for transition in transitions if not transition.terminal_loss
+            transition for transition in transitions if not transition.terminal_loss and not transition.terminal_win
         ]
         future_values = expected_future_values(
             target_net,
             [
                 (transition.hand_after, transition.next_discards, transition.rest_counts)
+                if transition.meld_count == 0 and not transition.ready
+                else (
+                    transition.hand_after,
+                    transition.next_discards,
+                    transition.rest_counts,
+                    transition.meld_count,
+                    transition.ready,
+                )
                 for transition in non_terminal_transitions
             ],
             device,
@@ -211,7 +260,9 @@ def play_training_games(
         future_by_transition = dict(zip(map(id, non_terminal_transitions), future_values))
 
         for transition, reward in zip(transitions, rewards):
-            if transition.terminal_loss:
+            if transition.terminal_win:
+                target_value = WIN_REWARD
+            elif transition.terminal_loss:
                 target_value = float(reward) + LOSE_PENALTY
                 if transition.winner_last_decision is not None:
                     _append_terminal_reward(
@@ -291,59 +342,316 @@ def _append_terminal_reward(last_decision, states, targets, errors):
     errors.append(WIN_REWARD)
 
 
+def _apply_decisions_with_batched_claims(decisions):
+    transitions = []
+    resolutions = []
+    claim_state_batches = []
+    cursor = 0
+    newly_finished = 0
+
+    for decision in decisions:
+        was_done = decision.game.done
+        result = _prepare_turn_resolution(decision)
+        if isinstance(result, list):
+            transitions.extend(result)
+        elif result is not None:
+            for spec in result.claim_specs:
+                spec.start = cursor
+                spec.end = cursor + len(spec.actions)
+                claim_state_batches.append(spec.states)
+                cursor = spec.end
+            resolutions.append(result)
+        if not was_done and decision.game.done and decision.game.winner is not None:
+            newly_finished += 1
+
+    if claim_state_batches:
+        values = predict_state_values(
+            decisions[0].game.players[decisions[0].player_index].model,
+            np.vstack(claim_state_batches),
+            device,
+        )
+        for resolution in resolutions:
+            for spec in resolution.claim_specs:
+                best_offset = int(np.argmax(values[spec.start:spec.end]))
+                claim_action = tuple(map(int, spec.actions[best_offset]))
+                if claim_action[0] == ACTION_PASS:
+                    continue
+                resolution.claims.append(
+                    (
+                        spec.opponent_index,
+                        claim_action,
+                        spec.states[best_offset].copy(),
+                        spec.opponent.hand.data.copy(),
+                        spec.opponent.meld_count,
+                        spec.opponent.ready,
+                    )
+                )
+
+    for resolution in resolutions:
+        was_done = resolution.game.done
+        transitions.extend(_resolve_claims_for_turn(resolution))
+        if not was_done and resolution.game.done and resolution.game.winner is not None:
+            newly_finished += 1
+
+    return transitions, newly_finished
+
+
 def _apply_discard_and_claims(decision):
+    result = _prepare_turn_resolution(decision)
+    if isinstance(result, list):
+        return result
+    if result is None:
+        return []
+    result.claims = _choose_claims_batched(
+        result.game,
+        result.decision.player_index,
+        result.action_card,
+        result.next_discards,
+        result.action[1],
+    )
+    return _resolve_claims_for_turn(result)
+
+
+def _prepare_turn_resolution(decision):
     game = decision.game
     player = game.players[decision.player_index]
-    action_index = int(decision.chosen_action)
-    action_card = index_to_card(action_index)
+    action = tuple(map(int, decision.chosen_action))
+    action_type, action_tile = action
 
-    player.discard_index(action_index)
-    hand_after = player.hand.data.copy()
-    next_discards = decision.discards_before.copy()
-    next_discards[action_index] += 1
-
-    state = build_action_state(decision.hand_before, decision.discards_before, action_index)
+    state = build_action_state(
+        decision.hand_before,
+        decision.discards_before,
+        action,
+        meld_count=decision.meld_count,
+        ready=decision.ready,
+        drawn_index=decision.drawn_index,
+        meld_counts=player.meld_tile_counts,
+    )
     game.last_decision[decision.player_index] = state
 
+    if action_type == ACTION_AN_GANG:
+        player.apply_turn_action(action)
+        game.wall.discarded.data[action_tile] += 4
+        return [PendingTransition(
+            state=state,
+            hand_before=decision.hand_before,
+            action=action,
+            hand_after=player.hand.data.copy(),
+            next_discards=game.wall.discarded.data.copy(),
+            rest_counts=game.wall.rest.data.copy(),
+            meld_count=player.meld_count,
+            ready=player.ready,
+        )]
+
+    if action_type not in (ACTION_DISCARD, ACTION_READY):
+        return None
+
+    action_card = player.apply_turn_action(action)
+    hand_after = player.hand.data.copy()
+    next_discards = decision.discards_before.copy()
+    next_discards[action_tile] += 1
+
+    claim_specs = []
     for offset in range(1, 4):
         opponent_index = (decision.player_index + offset) % 4
-        claim = game.players[opponent_index].claim_discard(action_card, game.wall.discarded.data)
-        if claim == "hu":
-            game.winner = opponent_index
-            game.done = True
-            return PendingTransition(
-                state=state,
-                hand_before=decision.hand_before,
-                action_index=action_index,
-                hand_after=hand_after,
-                next_discards=next_discards,
-                rest_counts=game.wall.rest.data.copy(),
-                terminal_loss=True,
-                winner_last_decision=game.last_decision[opponent_index],
-            )
+        opponent = game.players[opponent_index]
+        actions = opponent.legal_claim_actions(action_card)
+        if not actions:
+            continue
+        states = build_action_states(
+            opponent.hand.data,
+            next_discards,
+            actions,
+            phase=PHASE_CLAIM,
+            meld_count=opponent.meld_count,
+            ready=opponent.ready,
+            drawn_index=opponent.drawn_index,
+            last_discard=action_tile,
+            meld_counts=opponent.meld_tile_counts,
+        )
+        claim_specs.append(PendingClaimSpec(opponent_index, opponent, actions, states))
 
-    game.wall.discarded.add_index(action_index)
-    game.current_player = (decision.player_index + 1) % 4
-    return PendingTransition(
+    return PendingTurnResolution(
+        game=game,
+        player=player,
+        decision=decision,
         state=state,
-        hand_before=decision.hand_before,
-        action_index=action_index,
+        action=action,
+        action_card=action_card,
         hand_after=hand_after,
         next_discards=next_discards,
-        rest_counts=game.wall.rest.data.copy(),
+        claim_specs=claim_specs,
+        claims=[],
     )
 
 
-def load_compatible_state(model, path):
-    if not path or not os.path.exists(path):
-        return False
-    state_dict = torch.load(path, map_location=device, weights_only=True)
-    try:
-        model.load_state_dict(state_dict)
-        return True
-    except RuntimeError as exc:
-        print(f"Skip incompatible checkpoint {path}: {exc}")
-        return False
+def _resolve_claims_for_turn(resolution):
+    game = resolution.game
+    player = resolution.player
+    decision = resolution.decision
+    state = resolution.state
+    action = resolution.action
+    action_card = resolution.action_card
+    action_tile = action[1]
+    hand_after = resolution.hand_after
+    next_discards = resolution.next_discards
+    claims = resolution.claims
+
+    for opponent_index, claim_action, claim_state, claim_hand_before, claim_meld_count, claim_ready in claims:
+        if claim_action[0] == ACTION_HU:
+            game.players[opponent_index].apply_claim_action(claim_action, action_card, game.wall.discarded.data)
+            game.winner = opponent_index
+            game.done = True
+            return [
+                PendingTransition(
+                    state=state,
+                    hand_before=decision.hand_before,
+                    action=action,
+                    hand_after=hand_after,
+                    next_discards=next_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=player.meld_count,
+                    ready=player.ready,
+                    terminal_loss=True,
+                ),
+                PendingTransition(
+                    state=claim_state,
+                    hand_before=claim_hand_before,
+                    action=claim_action,
+                    hand_after=game.players[opponent_index].hand.data.copy(),
+                    next_discards=next_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=claim_meld_count,
+                    ready=claim_ready,
+                    terminal_win=True,
+                ),
+            ]
+
+    for opponent_index, claim_action, claim_state, claim_hand_before, claim_meld_count, claim_ready in claims:
+        if claim_action[0] == ACTION_MING_GANG:
+            game.players[opponent_index].apply_claim_action(claim_action, action_card, game.wall.discarded.data)
+            game.wall.discarded.data[action_tile] += 4
+            game.current_player = opponent_index
+            final_discards = game.wall.discarded.data.copy()
+            return [
+                PendingTransition(
+                    state=state,
+                    hand_before=decision.hand_before,
+                    action=action,
+                    hand_after=hand_after,
+                    next_discards=final_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=player.meld_count,
+                    ready=player.ready,
+                ),
+                PendingTransition(
+                    state=claim_state,
+                    hand_before=claim_hand_before,
+                    action=claim_action,
+                    hand_after=game.players[opponent_index].hand.data.copy(),
+                    next_discards=final_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=game.players[opponent_index].meld_count,
+                    ready=game.players[opponent_index].ready,
+                ),
+            ]
+        if claim_action[0] == ACTION_PENG:
+            applied_claim = game.players[opponent_index].apply_claim_action(claim_action, action_card, game.wall.discarded.data)
+            if not applied_claim or "discard" not in applied_claim:
+                continue
+            discard_card = applied_claim["discard"]
+            discard_index = int(card_to_index(discard_card))
+            game.wall.discarded.data[action_tile] += 3
+            game.wall.discarded.add_index(discard_index)
+            game.current_player = (opponent_index + 1) % 4
+            final_discards = game.wall.discarded.data.copy()
+            return [
+                PendingTransition(
+                    state=state,
+                    hand_before=decision.hand_before,
+                    action=action,
+                    hand_after=hand_after,
+                    next_discards=final_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=player.meld_count,
+                    ready=player.ready,
+                ),
+                PendingTransition(
+                    state=claim_state,
+                    hand_before=claim_hand_before,
+                    action=claim_action,
+                    hand_after=game.players[opponent_index].hand.data.copy(),
+                    next_discards=final_discards,
+                    rest_counts=game.wall.rest.data.copy(),
+                    meld_count=game.players[opponent_index].meld_count,
+                    ready=game.players[opponent_index].ready,
+                ),
+            ]
+
+    game.wall.discarded.add_index(action_tile)
+    game.current_player = (decision.player_index + 1) % 4
+    return [PendingTransition(
+        state=state,
+        hand_before=decision.hand_before,
+        action=action,
+        hand_after=hand_after,
+        next_discards=game.wall.discarded.data.copy(),
+        rest_counts=game.wall.rest.data.copy(),
+        meld_count=player.meld_count,
+        ready=player.ready,
+    )]
+
+
+def _choose_claims_batched(game, discarder_index, discard_card, visible_counts, discard_index):
+    claim_specs = []
+    state_batches = []
+    cursor = 0
+    for offset in range(1, 4):
+        opponent_index = (discarder_index + offset) % 4
+        opponent = game.players[opponent_index]
+        actions = opponent.legal_claim_actions(discard_card)
+        if not actions:
+            continue
+        states = build_action_states(
+            opponent.hand.data,
+            visible_counts,
+            actions,
+            phase=PHASE_CLAIM,
+            meld_count=opponent.meld_count,
+            ready=opponent.ready,
+            drawn_index=opponent.drawn_index,
+            last_discard=discard_index,
+            meld_counts=opponent.meld_tile_counts,
+        )
+        state_batches.append(states)
+        claim_specs.append((opponent_index, opponent, actions, states, cursor, cursor + len(actions)))
+        cursor += len(actions)
+
+    if not state_batches:
+        return []
+
+    values = predict_state_values(
+        game.players[discarder_index].model,
+        np.vstack(state_batches),
+        device,
+    )
+    claims = []
+    for opponent_index, opponent, actions, states, start, end in claim_specs:
+        best_offset = int(np.argmax(values[start:end]))
+        claim_action = tuple(map(int, actions[best_offset]))
+        if claim_action[0] == ACTION_PASS:
+            continue
+        claims.append(
+            (
+                opponent_index,
+                claim_action,
+                states[best_offset].copy(),
+                opponent.hand.data.copy(),
+                opponent.meld_count,
+                opponent.ready,
+            )
+        )
+    return claims
 
 
 def _restore_rng_state(state):
@@ -444,8 +752,8 @@ def main(argv=None):
     plot_path = ensure_parent(args.plot_path)
     history_path = ensure_parent(args.history_path)
 
-    model = DiscardValueNetwork().to(device)
-    target_net = DiscardValueNetwork().to(device)
+    model = ActionValueNetwork().to(device)
+    target_net = ActionValueNetwork().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer,
@@ -487,7 +795,8 @@ def main(argv=None):
         _restore_rng_state(state)
         print(f"Resumed self-play training from {args.resume_from} at epoch {start_epoch}")
     else:
-        if load_compatible_state(model, args.base_checkpoint):
+        if args.base_checkpoint and os.path.exists(args.base_checkpoint):
+            model.load_state_dict(torch.load(args.base_checkpoint, map_location=device, weights_only=True))
             print(f"Loaded base checkpoint: {args.base_checkpoint}")
         target_net.load_state_dict(model.state_dict())
 

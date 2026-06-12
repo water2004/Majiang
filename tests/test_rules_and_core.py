@@ -28,6 +28,7 @@ from mahjong_ai.rules import (
     winning_draw_indices,
 )
 from mahjong_ai.training.self_play import _sample_ready_hand, play_training_games
+from mahjong_ai.web_app import ModelAdvisor, validate_counts
 from tests import reference_rules
 
 
@@ -318,6 +319,32 @@ class RulesAndCoreTest(unittest.TestCase):
 
             self.assertEqual(load_finished_rates(new_path), [10.0, 20.0])
             self.assertEqual(load_finished_rates(legacy_path), [30.0])
+
+    def test_web_advisor_returns_ranked_recommendations(self):
+        with TemporaryDirectory() as temp_dir:
+            checkpoint = Path(temp_dir) / "model.pth"
+            torch.save(DiscardValueNetwork().to(device).state_dict(), checkpoint)
+            advisor = ModelAdvisor(checkpoint)
+
+            hand = np.zeros(34, dtype=np.int32)
+            for idx in [0, 1, 2, 3, 4, 5, 18, 18, 19, 20, 27, 28, 29, 31]:
+                hand[idx] += 1
+            discards = np.zeros(34, dtype=np.int32)
+
+            result = advisor.recommend(hand, discards)
+
+            self.assertGreater(len(result["recommendations"]), 0)
+            self.assertEqual(result["recommendations"][0]["rank"], 1)
+            self.assertIn(result["recommendations"][0]["index"], np.flatnonzero(hand > 0))
+
+    def test_web_validate_counts_rejects_impossible_visibility(self):
+        hand = np.zeros(34, dtype=np.int32)
+        discards = np.zeros(34, dtype=np.int32)
+        hand[0] = 3
+        discards[0] = 2
+
+        with self.assertRaisesRegex(ValueError, "cannot exceed four"):
+            validate_counts(hand, discards)
 
 
 if __name__ == "__main__":

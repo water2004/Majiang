@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mahjong AI</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="app">
+    <section class="workspace" aria-label="Mahjong AI advisor">
+      <header class="topbar">
+        <div>
+          <h1>Mahjong AI</h1>
+          <p id="status">正在加载模型...</p>
+        </div>
+        <div class="toolbar" role="toolbar" aria-label="Input mode">
+          <button class="mode active" data-mode="draw" title="从左侧牌库加入手牌 (H)">摸牌</button>
+          <button class="mode" data-mode="seen" title="从左侧牌库记录别人弃牌 (D)">别人弃牌</button>
+          <button class="mode" data-mode="remove" title="删除点错的牌 (R)">修正</button>
+          <button id="undo" title="撤销 (Backspace)">↶</button>
+          <button id="clear" title="清空 (Esc)">清空</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <section class="left-pane">
+          <div class="quick-input">
+            <label for="tileText">快速输入</label>
+            <input id="tileText" autocomplete="off" spellcheck="false" placeholder="开局可粘贴：123m456s789p东南西中">
+            <button id="applyText" title="提交输入 (Enter)">输入</button>
+          </div>
+
+          <div class="summary">
+            <div>
+              <span>手牌</span>
+              <strong id="handTotal">0</strong>
+            </div>
+            <div>
+              <span>弃牌</span>
+              <strong id="discardTotal">0</strong>
+            </div>
+            <div>
+              <span>听牌</span>
+              <strong id="waitingTotal">-</strong>
+            </div>
+          </div>
+
+          <canvas id="board" width="1240" height="680" aria-label="mahjong table canvas"></canvas>
+        </section>
+
+        <aside class="advisor">
+          <div class="advisor-head">
+            <h2>推荐弃牌</h2>
+            <button id="refresh" title="重新计算 (Space)">计算</button>
+          </div>
+          <div id="bestMove" class="best-move"></div>
+          <ol id="recommendations" class="recommendations"></ol>
+          <div id="waits" class="waits"></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

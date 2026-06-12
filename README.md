@@ -18,8 +18,8 @@ mahjong_ai/
     self_play.py           # 自博弈强化训练入口
   evaluation.py            # 模型对战评估入口
   monitor.py               # 训练历史监控入口
-  gui.py                   # 可选 GUI 查看器
-  assets/display.ui        # GUI UI 文件
+  web_app.py               # 本地 Web 推荐界面
+  assets/web/              # Web 界面静态资源
 
 rust_extension/
   Cargo.toml               # Rust/PyO3 规则扩展配置
@@ -158,16 +158,27 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 .\.venv\Scripts\python.exe -m mahjong_ai.monitor
 ```
 
-GUI 是可选功能，需要额外安装 `PySide6`：
+本地 Web 推荐界面会加载当前自博弈模型。界面按真实使用场景设计：底部是自己的手牌牌架，中央是牌河，上方是快速录入牌库；模型会把推荐弃牌直接高亮在手牌上：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install ".[gui]"
+.\start_web.ps1 -Open
 ```
 
-然后运行 GUI：
+常用操作：
+
+- `H` / `D` / `R`：切换摸牌、别人弃牌、修正模式
+- 点击上方牌库：按当前模式加入手牌、记录别人弃牌或修正误输入
+- 点击底部手牌：直接打出这张牌并加入牌河
+- 点击右侧推荐：打出对应手牌
+- 文本输入：支持 `123m456s789p`、`东南西中` 这类写法
+- `Backspace`：撤销
+- `Esc`：清空
+- `Space`：重新计算推荐
+
+如果要指定模型：
 
 ```powershell
-.\.venv\Scripts\python.exe -m mahjong_ai.gui
+.\start_web.ps1 -Checkpoint artifacts\checkpoints\self_play_model.pth -Open
 ```
 
 ## 输出约定

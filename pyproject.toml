@@ -16,11 +16,10 @@ dependencies = [
 
 [project.optional-dependencies]
 build = ["maturin>=1.13"]
-gui = ["PySide6"]
 
 [tool.setuptools]
 packages = ["mahjong_ai", "mahjong_ai.training"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-mahjong_ai = ["assets/*.ui", "_rules*.pyd"]
+mahjong_ai = ["assets/*.ui", "assets/web/*", "_rules*.pyd"]

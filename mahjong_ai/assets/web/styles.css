@@ -167,7 +167,7 @@ h2 {
 #board {
   display: block;
   width: 100%;
-  aspect-ratio: 62 / 34;
+  aspect-ratio: 31 / 18;
   border: 1px solid #c9d3cb;
   background: #eef3ef;
   border-radius: 8px;

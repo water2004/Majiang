@@ -18,6 +18,7 @@ const state = {
   history: [],
   recommendations: [],
   bestIndex: null,
+  bestSlot: null,
   hovered: null,
   pending: false,
 };
@@ -54,6 +55,10 @@ function visibleCount(index) {
 
 function sortHand() {
   state.handTiles.sort((a, b) => a - b);
+}
+
+function updateBestSlot() {
+  state.bestSlot = state.bestIndex === null ? null : state.handTiles.indexOf(state.bestIndex);
 }
 
 function pushHistory() {
@@ -142,6 +147,7 @@ function clearAll() {
   state.discards.fill(0);
   state.recommendations = [];
   state.bestIndex = null;
+  state.bestSlot = null;
   updateRecommendations({});
   render();
 }
@@ -266,6 +272,7 @@ async function requestRecommendation() {
 function updateRecommendations(data) {
   state.recommendations = data.recommendations || [];
   state.bestIndex = state.recommendations.length ? state.recommendations[0].index : null;
+  updateBestSlot();
   waitingTotalEl.textContent = data.waitingTiles === undefined ? "-" : String(data.waitingTiles);
 
   if (!state.recommendations.length) {
@@ -362,12 +369,13 @@ function drawTileFace(x, y, w, h, index, options = {}) {
 function drawTable() {
   ctx.fillStyle = "#dfe8e1";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+
   ctx.fillStyle = "#c8d6cb";
-  roundRect(26, 142, canvas.width - 52, 280, 16);
+  roundRect(26, 226, canvas.width - 52, 250, 16);
   ctx.fill();
   ctx.fillStyle = "#17211b";
   ctx.font = "700 20px Segoe UI, Microsoft YaHei, sans-serif";
-  ctx.fillText("牌河 / 已见牌", 46, 174);
+  ctx.fillText("牌河 / 已见牌", 46, 260);
 }
 
 function drawPalette() {
@@ -376,15 +384,13 @@ function drawPalette() {
   ctx.textAlign = "left";
   ctx.fillText(state.mode === "draw" ? "点牌加入手牌" : state.mode === "seen" ? "点牌记录别人弃牌" : "点牌修正误输入", 32, 40);
 
-  const w = 52;
-  const h = 68;
+  const w = 50;
+  const h = 64;
   const gap = 8;
-  const rowY = [62, 62, 62, 62];
+  const rowY = [58, 58, 130, 130];
   const starts = [0, 9, 18, 27];
   const counts = [9, 9, 9, 7];
   const rowX = [32, 32 + 9 * (w + gap) + 26, 32, 32 + 9 * (w + gap) + 26];
-  rowY[2] = 62 + h + 10;
-  rowY[3] = rowY[2];
 
   for (let group = 0; group < starts.length; group += 1) {
     for (let i = 0; i < counts[group]; i += 1) {
@@ -408,7 +414,7 @@ function drawDiscardRiver() {
   const tileH = 54;
   const gap = 7;
   const startX = 54;
-  const startY = 198;
+  const startY = 286;
   let cursor = 0;
   for (let index = 0; index < 34; index += 1) {
     for (let n = 0; n < state.discards[index]; n += 1) {
@@ -425,7 +431,7 @@ function drawDiscardRiver() {
     ctx.fillStyle = "#66736c";
     ctx.font = "16px Segoe UI, Microsoft YaHei, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("别人打出的牌、你打出的牌都会在这里累计", canvas.width / 2, 300);
+    ctx.fillText("别人打出的牌、你打出的牌都会在这里累计", canvas.width / 2, 350);
   }
 }
 
@@ -436,16 +442,16 @@ function drawHandRack() {
   const gap = count > 13 ? 3 : 8;
   const totalW = count * tileW + Math.max(0, count - 1) * gap;
   const startX = Math.max(32, (canvas.width - totalW) / 2);
-  const baseY = 548;
+  const baseY = 586;
 
   ctx.fillStyle = "#17211b";
   ctx.font = "700 20px Segoe UI, Microsoft YaHei, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("我的手牌：点击任意手牌直接打出", 32, 518);
+  ctx.fillText("我的手牌：点击任意手牌直接打出", 32, 540);
 
   for (let slot = 0; slot < state.handTiles.length; slot += 1) {
     const index = state.handTiles[slot];
-    const best = index === state.bestIndex;
+    const best = slot === state.bestSlot;
     const hovered = state.hovered && state.hovered.type === "hand" && state.hovered.slot === slot;
     const x = startX + slot * (tileW + gap);
     const y = baseY - (best ? 26 : hovered ? 12 : 0);
@@ -463,6 +469,7 @@ function drawHandRack() {
 
 function render() {
   hitBoxes.length = 0;
+  updateBestSlot();
   handTotalEl.textContent = String(state.handTiles.length);
   discardTotalEl.textContent = String(total(state.discards));
   drawTable();
@@ -548,6 +555,26 @@ async function loadStatus() {
   }
 }
 
+function loadInitialStateFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const handText = params.get("hand");
+  if (!handText) return;
+
+  const indices = parseTileText(handText);
+  if (!indices.length) return;
+
+  state.handTiles = [];
+  state.discards.fill(0);
+  for (const index of indices) {
+    if (visibleCount(index) < 4 && state.handTiles.length < 14) {
+      state.handTiles.push(index);
+    }
+  }
+  sortHand();
+  scheduleRecommend();
+}
+
+loadInitialStateFromUrl();
 render();
 updateRecommendations({});
 loadStatus();

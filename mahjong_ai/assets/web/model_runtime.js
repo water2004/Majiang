@@ -11,7 +11,7 @@ class ActionValueNetworkRuntime {
     }
   }
 
-  static async load(manifestUrl = "/model/manifest.json") {
+  static async load(manifestUrl = "./model/manifest.json") {
     const manifestResponse = await fetch(manifestUrl, { cache: "no-store" });
     if (!manifestResponse.ok) {
       throw new Error(`cannot load web model manifest: ${manifestResponse.status}`);

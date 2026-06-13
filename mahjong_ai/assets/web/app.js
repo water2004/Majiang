@@ -2109,19 +2109,32 @@ window.addEventListener("keydown", (event) => {
 
 async function loadStatus() {
   try {
-    const response = await fetch("/api/status");
-    const data = await response.json();
-    if (!data.modelReady) {
-      throw new Error("浏览器模型未导出，请先运行 export_web_model.ps1");
-    }
     if (!window.ActionValueNetworkRuntime) {
       throw new Error("浏览器模型运行时未加载");
     }
     statusEl.textContent = "正在加载浏览器模型...";
-    state.modelRuntime = await window.ActionValueNetworkRuntime.load(data.manifest);
+    state.modelRuntime = await loadBrowserModel();
     statusEl.textContent = "模型已就绪 · 浏览器 CPU";
   } catch (error) {
     statusEl.textContent = error.message;
+  }
+}
+
+async function loadBrowserModel() {
+  try {
+    return await window.ActionValueNetworkRuntime.load("./model/manifest.json");
+  } catch (staticError) {
+    try {
+      const response = await fetch("./api/status", { cache: "no-store" });
+      if (!response.ok) throw staticError;
+      const data = await response.json();
+      if (!data.modelReady) {
+        throw new Error("浏览器模型未导出，请先运行 export_web_model.ps1");
+      }
+      return await window.ActionValueNetworkRuntime.load(data.manifest);
+    } catch (_) {
+      throw staticError;
+    }
   }
 }
 

@@ -45,8 +45,8 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "inference": "browser-js",
                     "modelReady": manifest.exists() and weights.exists(),
-                    "manifest": "/model/manifest.json",
-                    "weights": "/model/weights.bin",
+                    "manifest": "./model/manifest.json",
+                    "weights": "./model/weights.bin",
                 }
             )
             return

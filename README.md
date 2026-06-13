@@ -189,6 +189,18 @@ Web 界面的推荐推理在浏览器里完成：启动脚本会先把 `artifact
 .\start_web.ps1 -Checkpoint artifacts\checkpoints\self_play_model.pth -Open
 ```
 
+生成可发布的静态网页：
+
+```powershell
+.\deploy_web.ps1
+```
+
+脚本会把浏览器界面和当前已导出的 Web 模型复制到 `dist/`，并检查模型权重尺寸和 JS 语法。部署时让 Nginx 的 `root` 指向这个 `dist` 目录即可。如果要用某个 checkpoint 直接生成发布包，而不改源码里的前端模型：
+
+```powershell
+.\deploy_web.ps1 -Checkpoint artifacts\checkpoints\self_play_model.pth
+```
+
 ## 输出约定
 
 所有训练产物默认写入 `artifacts/`：

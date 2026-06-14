@@ -112,7 +112,7 @@ Rust 规则的大批量奖励会使用 Rayon 多线程，小批量会保持单�
 .\train_self_play.ps1 -ReadyStartRate 0
 ```
 
-训练历史会记录 `finished_rate`、`loss` 和 `games_per_second`，方便同时看训练信号和采样吞吐。
+训练历史会记录 `finished_rate`、`loss`、`avg_reward` 和 `games_per_second`；默认曲线会展示 loss、完局率和平均奖励，吞吐量保留在历史文件里用于排查性能。
 
 只想测 self-play 采样吞吐、不保存任何模型或训练状态时，可以跑：
 

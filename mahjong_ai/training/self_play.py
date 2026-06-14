@@ -99,6 +99,20 @@ class PendingTurnResolution:
     claims: list[tuple[int, tuple[int, int], np.ndarray, np.ndarray, int, bool]]
 
 
+@dataclass
+class RewardStats:
+    total: float = 0.0
+    count: int = 0
+
+    def add(self, value):
+        self.total += float(value)
+        self.count += 1
+
+    @property
+    def average(self):
+        return self.total / self.count if self.count else float("nan")
+
+
 SEQUENCE_STARTS = tuple(range(0, 7)) + tuple(range(9, 16)) + tuple(range(18, 25))
 
 
@@ -144,6 +158,7 @@ def play_training_games(
     num_games,
     inference_batch_size=8192,
     ready_start_rate=0.0,
+    reward_stats=None,
 ):
     """Run several self-play games in lockstep and batch neural-network calls."""
     games = [make_training_game(model, ready_start_rate=ready_start_rate) for _ in range(num_games)]
@@ -173,12 +188,13 @@ def play_training_games(
                 game.winner = game.current_player
                 game.done = True
                 finished_games += 1
-                _append_terminal_reward(
+                if _append_terminal_reward(
                     game.last_decision[game.current_player],
                     experience_states,
                     experience_targets,
                     experience_errors,
-                )
+                ) and reward_stats is not None:
+                    reward_stats.add(WIN_REWARD)
                 continue
 
             actions = player.legal_turn_actions()
@@ -263,17 +279,24 @@ def play_training_games(
         for transition, reward in zip(transitions, rewards):
             if transition.terminal_win:
                 target_value = WIN_REWARD
+                if reward_stats is not None:
+                    reward_stats.add(WIN_REWARD)
             elif transition.terminal_loss:
                 target_value = float(reward) + LOSE_PENALTY
+                if reward_stats is not None:
+                    reward_stats.add(target_value)
                 if transition.winner_last_decision is not None:
-                    _append_terminal_reward(
+                    if _append_terminal_reward(
                         transition.winner_last_decision,
                         experience_states,
                         experience_targets,
                         experience_errors,
-                    )
+                    ) and reward_stats is not None:
+                        reward_stats.add(WIN_REWARD)
             else:
                 target_value = float(reward) + gamma * float(future_by_transition[id(transition)])
+                if reward_stats is not None:
+                    reward_stats.add(reward)
 
             experience_states.append(transition.state)
             experience_targets.append(target_value)
@@ -337,10 +360,11 @@ def _sample_standard_win(available_counts):
 
 def _append_terminal_reward(last_decision, states, targets, errors):
     if last_decision is None:
-        return
+        return False
     states.append(last_decision)
     targets.append(WIN_REWARD)
     errors.append(WIN_REWARD)
+    return True
 
 
 def _apply_decisions_with_batched_claims(decisions):
@@ -686,6 +710,7 @@ def _save_self_play_training_state(
     replay_buffer,
     loss_history,
     finished_rate_history,
+    reward_history,
     games_per_second_history,
     best_loss,
 ):
@@ -703,6 +728,7 @@ def _save_self_play_training_state(
             "replay_buffer": replay_buffer.state_dict(),
             "loss_history": loss_history,
             "finished_rate_history": finished_rate_history,
+            "reward_history": reward_history,
             "games_per_second_history": games_per_second_history,
             "best_loss": best_loss,
             "rng_state": _current_rng_state(),
@@ -764,6 +790,7 @@ def main(argv=None):
     replay_buffer = PrioritizedReplayBuffer(capacity=args.capacity, device=device)
     loss_history = []
     finished_rate_history = []
+    reward_history = []
     games_per_second_history = []
     best_loss = float("inf")
     start_epoch = 0
@@ -788,11 +815,12 @@ def main(argv=None):
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
         replay_buffer.load_state_dict(state["replay_buffer"])
-        loss_history = list(state.get("loss_history", []))
-        finished_rate_history = list(state.get("finished_rate_history", []))
-        games_per_second_history = list(state.get("games_per_second_history", []))
-        best_loss = float(state.get("best_loss", best_loss))
-        start_epoch = int(state.get("next_epoch", len(loss_history)))
+        loss_history = list(state["loss_history"])
+        finished_rate_history = list(state["finished_rate_history"])
+        reward_history = list(state["reward_history"])
+        games_per_second_history = list(state["games_per_second_history"])
+        best_loss = float(state["best_loss"])
+        start_epoch = int(state["next_epoch"])
         _restore_rng_state(state)
         print(f"Resumed self-play training from {args.resume_from} at epoch {start_epoch}")
     else:
@@ -810,6 +838,7 @@ def main(argv=None):
             -epoch / args.epsilon_decay
         )
         finished_games = 0
+        reward_stats = RewardStats()
 
         model.eval()
         games_left = args.games_per_epoch
@@ -824,6 +853,7 @@ def main(argv=None):
                 batch_games,
                 inference_batch_size=args.inference_batch_size,
                 ready_start_rate=args.ready_start_rate,
+                reward_stats=reward_stats,
             )
             games_left -= batch_games
 
@@ -856,8 +886,10 @@ def main(argv=None):
         games_per_second = args.games_per_epoch / elapsed
         finished_rate = (finished_games / args.games_per_epoch) * 100.0
         draw_rate = 100.0 - finished_rate
+        avg_reward = reward_stats.average
         loss_history.append(avg_loss)
         finished_rate_history.append(finished_rate)
+        reward_history.append(avg_reward)
         games_per_second_history.append(games_per_second)
 
         if epoch_losses and avg_loss < best_loss:
@@ -868,6 +900,7 @@ def main(argv=None):
             _save_training_outputs(
                 loss_history,
                 finished_rate_history,
+                reward_history,
                 games_per_second_history,
                 plot_path,
                 history_path,
@@ -884,14 +917,16 @@ def main(argv=None):
             replay_buffer,
             loss_history,
             finished_rate_history,
+            reward_history,
             games_per_second_history,
             best_loss,
         )
 
         loss_text = "warmup" if np.isnan(avg_loss) else f"{avg_loss:.4f}"
+        reward_text = "n/a" if np.isnan(avg_reward) else f"{avg_reward:.3f}"
         progress.set_description(
             f"finish: {finished_rate:.1f}%, draw: {draw_rate:.1f}%, "
-            f"loss: {loss_text}, eps: {epsilon:.3f}, buf: {len(replay_buffer)}, "
+            f"reward: {reward_text}, loss: {loss_text}, eps: {epsilon:.3f}, buf: {len(replay_buffer)}, "
             f"{games_per_second:.2f} games/s"
         )
 
@@ -907,12 +942,14 @@ def main(argv=None):
         replay_buffer,
         loss_history,
         finished_rate_history,
+        reward_history,
         games_per_second_history,
         best_loss,
     )
     _save_training_outputs(
         loss_history,
         finished_rate_history,
+        reward_history,
         games_per_second_history,
         plot_path,
         history_path,
@@ -924,6 +961,7 @@ def main(argv=None):
 def _save_training_outputs(
     loss_history,
     finished_rate_history,
+    reward_history,
     games_per_second_history,
     plot_path,
     history_path,
@@ -948,10 +986,10 @@ def _save_training_outputs(
     plt.grid(True, alpha=0.3)
 
     plt.subplot(1, 3, 3)
-    plt.plot(games_per_second_history, color="tab:green", label="Throughput")
-    plt.title("Simulation Throughput")
+    plt.plot(reward_history, color="tab:green", label="Average Reward")
+    plt.title("Average Reward")
     plt.xlabel("Epoch")
-    plt.ylabel("Games/s")
+    plt.ylabel("Reward/action")
     plt.legend()
     plt.grid(True, alpha=0.3)
 
@@ -965,6 +1003,7 @@ def _save_training_outputs(
             "epoch": list(range(len(loss_history))),
             "loss": loss_history,
             "finished_rate": finished_rate_history,
+            "avg_reward": reward_history,
             "games_per_second": games_per_second_history,
         },
     )

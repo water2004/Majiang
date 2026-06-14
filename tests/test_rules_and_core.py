@@ -25,7 +25,7 @@ from mahjong_ai.features import (
     turn_actions,
 )
 from mahjong_ai.game import TileCounter, TileWall
-from mahjong_ai.monitor import load_finished_rates
+from mahjong_ai.monitor import load_average_rewards, load_finished_rates
 from mahjong_ai.model import ActionValueNetwork, device
 from mahjong_ai.replay import PrioritizedReplayBuffer
 from mahjong_ai.rules import (
@@ -473,15 +473,13 @@ class RulesAndCoreTest(unittest.TestCase):
         self.assertGreater(len(replay), 0)
         self.assertGreaterEqual(finished_games, 0)
 
-    def test_monitor_reads_new_and_legacy_history_keys(self):
+    def test_monitor_reads_training_history(self):
         with TemporaryDirectory() as temp_dir:
-            new_path = Path(temp_dir) / "new.npy"
-            legacy_path = Path(temp_dir) / "legacy.npy"
-            np.save(new_path, {"finished_rate": [10.0, 20.0]})
-            np.save(legacy_path, {"winrate": [30.0]})
+            history_path = Path(temp_dir) / "history.npy"
+            np.save(history_path, {"finished_rate": [10.0, 20.0], "avg_reward": [0.1, 0.2]})
 
-            self.assertEqual(load_finished_rates(new_path), [10.0, 20.0])
-            self.assertEqual(load_finished_rates(legacy_path), [30.0])
+            self.assertEqual(load_finished_rates(history_path), [10.0, 20.0])
+            self.assertEqual(load_average_rewards(history_path), [0.1, 0.2])
 
     def test_web_model_export_writes_manifest_and_weights(self):
         with TemporaryDirectory() as temp_dir:

@@ -22,6 +22,7 @@ const state = {
   bestIndex: null,
   bestSlot: null,
   modelRuntime: null,
+  modelError: null,
   hovered: null,
   pending: false,
 };
@@ -368,7 +369,7 @@ function scheduleRecommend() {
 async function requestRecommendation() {
   if (state.pending) return;
   if (!state.modelRuntime) {
-    statusEl.textContent = "浏览器模型还在加载...";
+    statusEl.textContent = modelUnavailableMessage();
     return;
   }
   state.pending = true;
@@ -1355,7 +1356,7 @@ function showBattleHint() {
   if (!state.modelRuntime || !battleState.players.length) {
     battleState.hint = {
       title: "AI建议",
-      summary: "模型还没有加载完成",
+      summary: state.modelRuntime ? "还没有开始对战" : modelUnavailableMessage(),
       items: [],
     };
     updateBattleSidebar();
@@ -2310,6 +2311,7 @@ window.addEventListener("keydown", (event) => {
 
 async function loadStatus() {
   try {
+    state.modelError = null;
     if (!window.ActionValueNetworkRuntime) {
       throw new Error("浏览器模型运行时未加载");
     }
@@ -2317,11 +2319,15 @@ async function loadStatus() {
     state.modelRuntime = await loadBrowserModel();
     statusEl.textContent = "模型已就绪 · 浏览器 CPU";
   } catch (error) {
-    statusEl.textContent = error.message;
+    state.modelError = error.message;
+    statusEl.textContent = modelUnavailableMessage();
   }
 }
 
 async function loadBrowserModel() {
+  if (window.location.protocol === "file:") {
+    throw new Error("不能直接双击 index.html 打开；请运行 .\\start_web.ps1 -Open，或用 Nginx/HTTP 服务访问 dist 目录。");
+  }
   try {
     return await window.ActionValueNetworkRuntime.load("./model/manifest.json");
   } catch (staticError) {
@@ -2337,6 +2343,10 @@ async function loadBrowserModel() {
       throw staticError;
     }
   }
+}
+
+function modelUnavailableMessage() {
+  return state.modelError || "浏览器模型还在加载...";
 }
 
 function loadInitialStateFromUrl() {

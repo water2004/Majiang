@@ -1525,6 +1525,7 @@ function roundRect(x, y, w, h, r) {
 function drawTileFace(x, y, w, h, index, options = {}) {
   const best = options.best;
   const marked = options.marked;
+  const drawn = options.drawn;
   const hovered = options.hovered;
   const small = options.small;
   ctx.save();
@@ -1533,11 +1534,17 @@ function drawTileFace(x, y, w, h, index, options = {}) {
   ctx.shadowOffsetY = options.shadow ? 6 : 0;
   roundRect(x, y, w, h, 8);
   ctx.fillStyle = best || marked ? "#e8f6ee" : "#fffdf7";
-  ctx.strokeStyle = best || marked ? "#207c62" : hovered ? "#829c90" : "#d4cbbb";
-  ctx.lineWidth = best || marked ? 4 : 1.5;
+  ctx.strokeStyle = best || marked ? "#207c62" : drawn ? "#d69a1e" : hovered ? "#829c90" : "#d4cbbb";
+  ctx.lineWidth = best || marked ? 4 : drawn ? 2.5 : 1.5;
   ctx.fill();
   ctx.stroke();
   ctx.shadowColor = "transparent";
+
+  if (drawn && !best && !marked) {
+    ctx.fillStyle = "rgba(214, 154, 30, 0.14)";
+    roundRect(x + 5, y + 5, w - 10, h - 10, 6);
+    ctx.fill();
+  }
 
   const label = TILE_META[index].text;
   const fontSize = options.fontSize || Math.max(11, Math.min(small ? 20 : 31, Math.floor(w * (small ? 0.58 : 0.48))));
@@ -2096,7 +2103,7 @@ function drawBattleUserHand() {
     const ty = y - (hovered && active ? 14 : readyCandidate ? 8 : 6);
     drawTileFace(tx, ty, tileW, tileH, index, {
       best: readyCandidate,
-      marked: !readyCandidate,
+      drawn: !readyCandidate,
       hovered: hovered && active,
       shadow: (hovered && active) || readyCandidate,
     });
